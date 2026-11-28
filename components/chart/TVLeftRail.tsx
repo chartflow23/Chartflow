@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Crosshair,
   TrendingUp,
@@ -18,6 +18,7 @@ import {
   Columns,
 } from 'lucide-react'
 import { useChartStore, type DrawingTool } from '@/store/chartStore'
+import { useAuth } from '@/components/auth/auth-context'
 import clsx from 'clsx'
 import toast from 'react-hot-toast'
 
@@ -151,6 +152,41 @@ export default function TVLeftRail() {
   const [openDrawer, setOpenDrawer] = useState<string | null>(null)
   const [showColorPicker, setShowColorPicker] = useState(false)
 
+  const { user, requireAuth } = useAuth()
+
+  const selectTool = (tool: DrawingTool) => {
+    if (tool === 'crosshair' || tool === 'cursor') {
+      setActiveTool(tool)
+      return
+    }
+
+    if (!user) {
+      try {
+        sessionStorage.setItem('chartflow:pending-tool', tool)
+      } catch {}
+      requireAuth(
+        'Sign in with Google to draw on charts and keep every drawing saved to your workspace.'
+      )
+      return
+    }
+
+    setActiveTool(tool)
+  }
+
+  // After the Google redirect, restore the tool the visitor tried to use.
+  useEffect(() => {
+    if (!user) return
+    let pending: string | null = null
+    try {
+      pending = sessionStorage.getItem('chartflow:pending-tool')
+    } catch {}
+    if (!pending) return
+    try {
+      sessionStorage.removeItem('chartflow:pending-tool')
+    } catch {}
+    setActiveTool(pending as DrawingTool)
+  }, [user, setActiveTool])
+
   return (
     <aside className="w-[72px] h-full bg-white border-r border-[#e0e3eb] flex flex-col items-center py-2 select-none z-30 justify-between">
       <div className="flex flex-col items-center gap-1.5 w-full">
@@ -168,7 +204,7 @@ export default function TVLeftRail() {
               onMouseLeave={() => setOpenDrawer(null)}
             >
               <button
-                onClick={() => setActiveTool(group.activeTool)}
+                onClick={() => selectTool(group.activeTool)}
                 title={group.label}
                 className={clsx(
                   'w-10 h-10 rounded flex items-center justify-center transition-colors relative',
@@ -194,7 +230,7 @@ export default function TVLeftRail() {
                       <button
                         key={st.id}
                         onClick={() => {
-                          setActiveTool(st.id)
+                          selectTool(st.id)
                           setOpenDrawer(null)
                         }}
                         className={clsx(

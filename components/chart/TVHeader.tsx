@@ -23,6 +23,9 @@ import {
 } from 'lucide-react'
 import { useChartStore, type Timeframe, type ChartType, type LayoutMode } from '@/store/chartStore'
 import SymbolIcon from '@/components/chart/SymbolIcon'
+import { useAuth } from '@/components/auth/auth-context'
+import UserMenu from '@/components/auth/UserMenu'
+import { saveChartLayout } from '@/lib/supabase/sync'
 import clsx from 'clsx'
 import toast from 'react-hot-toast'
 
@@ -63,8 +66,26 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
     undoDrawing,
   } = useChartStore()
 
+  const { user, requireAuth } = useAuth()
+
   const [typeDropdown, setTypeDropdown] = useState(false)
   const [layoutDropdown, setLayoutDropdown] = useState(false)
+
+  const handleSaveChart = async () => {
+    if (!requireAuth('Sign in with Google to save this chart to your workspace.')) return
+    if (!user) return
+
+    const state = useChartStore.getState()
+    const saved = await saveChartLayout(user.id, symbol, {
+      timeframe: state.timeframe,
+      chartType: state.chartType,
+      indicators: state.activeIndicators,
+      drawings: state.drawings.filter((d) => d.symbol === symbol),
+    })
+
+    if (saved) toast.success('Chart saved to your workspace')
+    else toast.error('Could not save the chart. Please try again.')
+  }
 
   return (
     <header className="h-[40px] bg-white border-b border-[#e0e3eb] px-2 flex items-center justify-between text-[13px] text-[#131722] z-30 select-none shrink-0">
@@ -170,7 +191,10 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
 
         {/* Alert */}
         <button
-          onClick={() => toast.success(`Price alert created for ${symbol}`)}
+          onClick={() => {
+            if (!requireAuth('Sign in to create price alerts on your account.')) return
+            toast.success(`Price alert created for ${symbol}`)
+          }}
           className="hidden md:flex items-center gap-1.5 px-2.5 h-7 rounded text-[#131722] hover:bg-[#f0f3fa] transition-colors"
         >
           <Bell className="w-4 h-4" />
@@ -236,7 +260,7 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
         </div>
 
         <button
-          onClick={() => toast.success('Chart layout saved')}
+          onClick={() => void handleSaveChart()}
           className="flex items-center gap-1 px-2 h-7 rounded text-[#131722] hover:bg-[#f0f3fa] transition-colors"
         >
           <Save className="w-4 h-4 text-[#5d606b]" />
@@ -283,6 +307,8 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
         >
           Trade
         </button>
+
+        <UserMenu />
 
         <button
           onClick={() => {

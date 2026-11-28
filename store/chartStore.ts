@@ -143,7 +143,23 @@ type ChartState = {
   setBacktestResult: (result: BacktestResult | null) => void
   saveStrategy: (strategy: Omit<SavedStrategy, 'id' | 'updatedAt'>) => void
   deleteStrategy: (id: string) => void
+
+  applyCloudLayout: (
+    symbol: string,
+    layout: {
+      drawings: ChartDrawing[]
+      indicators: ActiveIndicator[]
+      timeframe: Timeframe
+      chartType: ChartType
+    }
+  ) => void
+  resetUserData: () => void
 }
+
+const DEFAULT_INDICATORS: ActiveIndicator[] = [
+  { id: 'default_ema_20', type: 'EMA', params: { period: 20 }, visible: true, color: '#2962ff' },
+  { id: 'default_ema_50', type: 'EMA', params: { period: 50 }, visible: true, color: '#f0883e' },
+]
 
 const DEFAULT_STRATEGIES: SavedStrategy[] = [
   {
@@ -212,10 +228,7 @@ export const useChartStore = create<ChartState>()(
         isMagnet: false,
         drawingsLocked: false,
         drawingsHidden: false,
-        activeIndicators: [
-          { id: 'default_ema_20', type: 'EMA', params: { period: 20 }, visible: true, color: '#2962ff' },
-          { id: 'default_ema_50', type: 'EMA', params: { period: 50 }, visible: true, color: '#f0883e' },
-        ],
+        activeIndicators: DEFAULT_INDICATORS,
         drawings: [],
         selectedDrawingId: null,
         backtestResult: null,
@@ -354,16 +367,48 @@ export const useChartStore = create<ChartState>()(
           set((state) => ({
             savedStrategies: state.savedStrategies.filter((s) => s.id !== id),
           })),
+
+        applyCloudLayout: (symbol, layout) =>
+          set((state) => ({
+            drawings: [
+              ...state.drawings.filter((d) => d.symbol !== symbol),
+              ...layout.drawings.map((d) => ({ ...d, symbol })),
+            ],
+            activeIndicators:
+              layout.indicators.length > 0 ? layout.indicators : state.activeIndicators,
+            timeframe: layout.timeframe,
+            chartType: layout.chartType,
+            selectedDrawingId: null,
+          })),
+
+        resetUserData: () =>
+          set({
+            drawings: [],
+            selectedDrawingId: null,
+            activeIndicators: DEFAULT_INDICATORS,
+            backtestResult: null,
+            savedStrategies: DEFAULT_STRATEGIES,
+          }),
       }),
       {
         name: 'chartflow-pro-storage',
+        version: 2,
+        // Drawings live in Supabase per account now. Keeping them out of
+        // localStorage avoids leaking one user's analysis to the next guest.
         partialize: (state) => ({
-          drawings: state.drawings,
           activeIndicators: state.activeIndicators,
           savedStrategies: state.savedStrategies,
           timeframe: state.timeframe,
           chartType: state.chartType,
         }),
+        migrate: (persistedState) => {
+          if (persistedState && typeof persistedState === 'object') {
+            const rest = { ...(persistedState as Record<string, unknown>) }
+            delete rest.drawings
+            return rest as any
+          }
+          return persistedState as any
+        },
       }
     )
   )

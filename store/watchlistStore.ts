@@ -29,6 +29,8 @@ type WatchlistState = {
   addSymbol: (groupId: string, symbol: string) => void
   removeSymbol: (groupId: string, symbol: string) => void
   updatePrice: (symbol: string, data: Partial<WatchlistItem>) => void
+  setGroups: (groups: WatchlistGroup[]) => void
+  resetToDefaults: () => void
 }
 
 const DEFAULT_GROUPS: WatchlistGroup[] = [
@@ -102,6 +104,21 @@ export const useWatchlistStore = create<WatchlistState>()(
             [symbol]: { ...state.items[symbol], symbol, ...data } as WatchlistItem,
           },
         })),
+
+      setGroups: (groups) =>
+        set((state) => ({
+          groups,
+          activeGroupId: groups.some((g) => g.id === state.activeGroupId)
+            ? state.activeGroupId
+            : groups[0]?.id ?? '',
+        })),
+
+      resetToDefaults: () =>
+        set({
+          groups: DEFAULT_GROUPS,
+          activeGroupId: DEFAULT_GROUPS[0].id,
+          items: {},
+        }),
     }),
     { name: 'chartflow-watchlist' }
   )

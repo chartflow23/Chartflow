@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { Search, Globe, User, ChevronDown } from 'lucide-react'
+import { Search, Globe, ChevronDown } from 'lucide-react'
 import ThreeDSections from '@/components/home/ThreeDSections'
 import SymbolSearch from '@/components/chart/SymbolSearch'
+import UserMenu from '@/components/auth/UserMenu'
 import {
   binanceWS,
   fetchAllTickers,
@@ -104,13 +105,7 @@ export default function HomePortal() {
               <Globe className="w-5 h-5" />
               <span>EN</span>
             </div>
-            <Link
-              href={`/chart/${heroSymbol}`}
-              className="w-10 h-10 rounded-full flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10 transition-colors"
-              title="Open Trader Terminal"
-            >
-              <User className="w-5 h-5" />
-            </Link>
+            <UserMenu variant="dark" />
             <Link
               href={`/chart/${heroSymbol}`}
               className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#ff3b5c] to-[#ff7b1c] hover:opacity-95 text-white text-sm font-extrabold leading-tight text-center shadow-lg shadow-[#ff4b3a]/30 transition-all hover:scale-[1.02]"

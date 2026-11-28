@@ -11,6 +11,7 @@ import IndicatorModal from '@/components/chart/IndicatorModal'
 import AIAnalysisModal from '@/components/chart/AIAnalysisModal'
 import SymbolSearch from '@/components/chart/SymbolSearch'
 import { useChartStore, type Timeframe } from '@/store/chartStore'
+import { useChartSync } from '@/hooks/useChartSync'
 
 const TF_KEYS: Record<string, Timeframe> = {
   '1': '1m',
@@ -25,6 +26,7 @@ const TF_KEYS: Record<string, Timeframe> = {
 export default function ChartPage() {
   const params = useParams()
   const symbol = ((params?.symbol as string) || 'BTCUSDT').toUpperCase()
+  useChartSync(symbol)
   const {
     timeframe,
     layoutMode,

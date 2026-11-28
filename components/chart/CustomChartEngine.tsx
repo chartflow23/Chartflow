@@ -8,6 +8,7 @@ import {
   type OHLCV,
 } from '@/lib/indicators/calculator'
 import SymbolIcon from '@/components/chart/SymbolIcon'
+import { useAuth } from '@/components/auth/auth-context'
 import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -201,6 +202,8 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     ohlc,
     volume,
   } = useChartStore()
+
+  const { user, requireAuth } = useAuth()
 
   const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId && d.symbol === symbol) || null
 
@@ -1359,7 +1362,9 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     return { x, y, plotW, mainPlotH, time: timeSec, price, candle }
   }, [getCoordinates, isMagnet])
 
-  const isDrawingMode = !compact && !drawingsLocked && activeTool !== 'cursor' && activeTool !== 'crosshair'
+  const wantsToDraw =
+    !compact && !drawingsLocked && activeTool !== 'cursor' && activeTool !== 'crosshair'
+  const isDrawingMode = wantsToDraw && !!user
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current
@@ -1388,6 +1393,11 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
       mouseRef.current.panStartMin = viewRef.current.priceMin
       mouseRef.current.panStartMax = viewRef.current.priceMax
       setCursorStyle('cursor-ew-resize')
+      return
+    }
+
+    if (wantsToDraw && !user) {
+      requireAuth('Sign in with Google to draw on the chart and save your analysis.')
       return
     }
 

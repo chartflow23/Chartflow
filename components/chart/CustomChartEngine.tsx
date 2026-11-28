@@ -1,0 +1,1904 @@
+'use client'
+
+import { useEffect, useRef, useCallback, useState } from 'react'
+import { useChartStore, type ChartDrawing } from '@/store/chartStore'
+import { fetchKlines, fetchTicker24h, binanceWS, GLOBAL_MARKETS, type KlineData } from '@/lib/websocket/binance'
+import {
+  SMA, EMA, WMA, RSI, BollingerBands, VWAP,
+  type OHLCV,
+} from '@/lib/indicators/calculator'
+import SymbolIcon from '@/components/chart/SymbolIcon'
+import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles } from 'lucide-react'
+import toast from 'react-hot-toast'
+
+function hexToRgba(hex: string, alpha: number): string {
+  if (!hex) return `rgba(41, 98, 255, ${alpha})`
+  if (hex.startsWith('rgba') || hex.startsWith('rgb')) return hex
+  let c = hex.replace('#', '')
+  if (c.length === 3) c = c.split('').map((x) => x + x).join('')
+  if (c.length !== 6) return `rgba(41, 98, 255, ${alpha})`
+  const num = parseInt(c, 16)
+  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`
+}
+
+function nicePriceStep(span: number, targetTicks: number): number {
+  const raw = span / Math.max(2, targetTicks)
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)))
+  const norm = raw / pow
+  let step = 1
+  if (norm < 1.4) step = 1
+  else if (norm < 2.5) step = 2
+  else if (norm < 3.5) step = 2.5
+  else if (norm < 4.8) step = 4
+  else if (norm < 7.5) step = 5
+  else step = 10
+  return step * pow
+}
+
+function formatAxisPrice(p: number, step: number): string {
+  const s = step.toString()
+  let dec = 0
+  if (s.includes('e-')) {
+    dec = parseInt(s.split('e-')[1], 10)
+  } else if (s.includes('.')) {
+    dec = s.split('.')[1].length
+  }
+  if (p < 1) {
+    dec = Math.max(dec, 5)
+  } else if (p < 10) {
+    dec = Math.max(dec, 4)
+  } else if (p < 100000) {
+    dec = Math.max(dec, 2)
+  }
+  dec = Math.min(6, dec)
+
+  if (p >= 1000) {
+    return p.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
+  }
+  return p.toFixed(dec)
+}
+
+function formatPriceWithPrecision(p: number, step?: number): string {
+  let dec = 2
+  if (step !== undefined && step > 0) {
+    const s = step.toString()
+    if (s.includes('e-')) dec = parseInt(s.split('e-')[1], 10)
+    else if (s.includes('.')) dec = s.split('.')[1].length
+  }
+  if (p < 1) dec = Math.max(dec, 4)
+  else if (p < 10) dec = Math.max(dec, 4)
+  else if (p < 100) dec = Math.max(dec, 2)
+  else if (dec < 2 && (p % 1 !== 0)) dec = 2
+  dec = Math.max(0, Math.min(6, dec))
+
+  if (p >= 1000 && dec === 0) return Math.round(p).toLocaleString('en-US')
+  if (p >= 1000) return p.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
+  return p.toFixed(dec)
+}
+
+interface CustomChartEngineProps {
+  symbol: string
+  timeframe: string
+  compact?: boolean
+}
+
+const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
+const PRICE_AXIS_W = 96
+const TIME_AXIS_H = 26
+const COLOR_PALETTE = ['#2962ff', '#089981', '#f23645', '#ff7b1c', '#8957e5', '#131722', '#eab308']
+
+function toHeikinAshi(klines: KlineData[]): KlineData[] {
+  const ha: KlineData[] = []
+  for (let i = 0; i < klines.length; i++) {
+    const k = klines[i]
+    const haClose = (k.open + k.high + k.low + k.close) / 4
+    const haOpen = i === 0 ? (k.open + k.close) / 2 : (ha[i - 1].open + ha[i - 1].close) / 2
+    const haHigh = Math.max(k.high, haOpen, haClose)
+    const haLow = Math.min(k.low, haOpen, haClose)
+    ha.push({ ...k, open: haOpen, high: haHigh, low: haLow, close: haClose })
+  }
+  return ha
+}
+
+function formatTimeLabel(ms: number, tf: string): string {
+  const d = new Date(ms)
+  if (tf === '1d' || tf === '3d' || tf === '1w' || tf === '1M') {
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  }
+  return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' })
+}
+
+function fmtVol(v: number): string {
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + ' M'
+  if (v >= 1e3) return (v / 1e3).toFixed(2) + ' K'
+  return v.toFixed(2)
+}
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const lenSq = dx * dx + dy * dy
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1)
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq))
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+}
+
+export default function CustomChartEngine({ symbol, timeframe, compact = false }: CustomChartEngineProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  const klinesRef = useRef<KlineData[]>([])
+  const viewRef = useRef({
+    startIdx: 0,
+    endIdx: 120,
+    priceMin: 0,
+    priceMax: 1,
+    autoScale: true,
+    isLog: false,
+    isPercent: false,
+  })
+
+  const mouseRef = useRef({
+    x: -1,
+    y: -1,
+    isPanning: false,
+    isScalingPrice: false,
+    panStartX: 0,
+    panStartY: 0,
+    panStartIdx: 0,
+    panEndIdx: 0,
+    panStartMin: 0,
+    panStartMax: 1,
+    scaleStartMin: 0,
+    scaleStartMax: 1,
+    dragHandle: null as 'p1' | 'p2' | 'stop' | 'target' | 'entry' | 'width' | 'body' | null,
+    dragDrawingId: null as string | null,
+    dragStartPoint: { time: 0, price: 0 },
+    dragOriginalP1: { time: 0, price: 0 },
+    dragOriginalP2: { time: 0, price: 0 },
+    dragOriginalStop: 0,
+    dragOriginalTarget: 0,
+  })
+
+  const isDrawingRef = useRef(false)
+  const [draftDrawing, setDraftDrawing] = useState<Omit<ChartDrawing, 'id'> | null>(null)
+  const [hoverCandle, setHoverCandle] = useState<KlineData | null>(null)
+  const [cursorStyle, setCursorStyle] = useState('cursor-crosshair')
+  const [countdown, setCountdown] = useState<string>('00:00')
+  const [orderQty, setOrderQty] = useState('0.01')
+  const [utcTime, setUtcTime] = useState('')
+  const [autoScaleUi, setAutoScaleUi] = useState(true)
+
+  const {
+    chartType,
+    activeTool,
+    setActiveTool,
+    activeDrawingColor,
+    activeLineWidth,
+    isMagnet,
+    drawingsLocked,
+    drawingsHidden,
+    drawings,
+    addDrawing,
+    updateDrawing,
+    removeDrawing,
+    duplicateDrawing,
+    selectedDrawingId,
+    setSelectedDrawingId,
+    activeIndicators,
+    backtestResult,
+    setCurrentPrice,
+    setOHLC,
+    setVolume,
+    setPrevClose,
+    set24hStats,
+    setKlines,
+    setConnected,
+    setLoading,
+    currentPrice,
+    change,
+    changePercent,
+    ohlc,
+    volume,
+  } = useChartStore()
+
+  const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId && d.symbol === symbol) || null
+
+  // Candle countdown + UTC clock
+  useEffect(() => {
+    const tick = () => {
+      const now = Date.now()
+      setUtcTime(new Date(now).toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' }))
+      let tfMs = 60 * 1000
+      if (timeframe === '1m') tfMs = 60 * 1000
+      else if (timeframe === '3m') tfMs = 3 * 60 * 1000
+      else if (timeframe === '5m') tfMs = 5 * 60 * 1000
+      else if (timeframe === '15m') tfMs = 15 * 60 * 1000
+      else if (timeframe === '30m') tfMs = 30 * 60 * 1000
+      else if (timeframe === '1h') tfMs = 60 * 60 * 1000
+      else if (timeframe === '2h') tfMs = 2 * 60 * 60 * 1000
+      else if (timeframe === '4h') tfMs = 4 * 60 * 60 * 1000
+      else if (timeframe === '1d') tfMs = 24 * 60 * 60 * 1000
+      else if (timeframe === '1w') tfMs = 7 * 24 * 60 * 60 * 1000
+
+      const nextClose = Math.ceil(now / tfMs) * tfMs
+      const diffSec = Math.max(0, Math.floor((nextClose - now) / 1000))
+      let cd = ''
+      if (diffSec >= 86400) {
+        const days = Math.floor(diffSec / 86400)
+        const remH = Math.floor((diffSec % 86400) / 3600)
+        cd = `${days}d ${remH}h`
+      } else if (diffSec >= 3600) {
+        const h = Math.floor(diffSec / 3600)
+        const m = Math.floor((diffSec % 3600) / 60)
+        const s = diffSec % 60
+        cd = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      } else {
+        const m = Math.floor(diffSec / 60)
+        const s = diffSec % 60
+        cd = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      }
+      setCountdown(cd)
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [timeframe])
+
+  const computePriceRange = useCallback((data: KlineData[], start: number, end: number) => {
+    const s = Math.max(0, Math.floor(start))
+    const e = Math.min(data.length - 1, Math.ceil(end))
+    if (s > e || data.length === 0) return { min: 0, max: 1 }
+    let min = Infinity, max = -Infinity
+    for (let i = s; i <= e; i++) {
+      if (data[i].low < min) min = data[i].low
+      if (data[i].high > max) max = data[i].high
+    }
+    const pad = (max - min) * 0.12 || max * 0.01
+    return { min: min - pad, max: max + pad }
+  }, [])
+
+  const getCoordinates = useCallback(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const rect = canvas.getBoundingClientRect()
+    const w = rect.width
+    const h = rect.height
+    if (w === 0 || h === 0) return null
+
+    const data = chartType === 'heikin_ashi' ? toHeikinAshi(klinesRef.current) : klinesRef.current
+    const hasRSI = !compact && activeIndicators.some((i) => i.visible && i.type === 'RSI')
+    const rsiPaneH = hasRSI ? Math.min(110, h * 0.24) : 0
+    const plotW = w - PRICE_AXIS_W
+    const mainPlotH = h - TIME_AXIS_H - rsiPaneH
+
+    const { startIdx, endIdx, priceMin, priceMax } = viewRef.current
+    const priceSpan = Math.max(1e-8, priceMax - priceMin)
+    const barCount = Math.max(5, endIdx - startIdx)
+    const barStep = plotW / barCount
+
+    const idxToX = (idx: number) => (idx - startIdx) * barStep + barStep * 0.5
+    const xToIdx = (x: number) => startIdx + (x - barStep * 0.5) / barStep
+    const priceToY = (p: number) => mainPlotH - ((p - priceMin) / priceSpan) * mainPlotH
+    const yToPrice = (y: number) => priceMin + ((mainPlotH - y) / mainPlotH) * priceSpan
+
+    const timeToIdx = (timeSec: number): number => {
+      if (data.length === 0) return 0
+      const targetMs = timeSec * 1000
+      const lastCandle = data[data.length - 1]
+      const firstCandle = data[0]
+      const avgDuration = data.length > 1 ? (lastCandle.time - firstCandle.time) / (data.length - 1) : 60000
+
+      if (targetMs > lastCandle.time) {
+        return (data.length - 1) + (targetMs - lastCandle.time) / avgDuration
+      }
+      if (targetMs < firstCandle.time) {
+        return (targetMs - firstCandle.time) / avgDuration
+      }
+
+      let lo = 0, hi = data.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (data[mid].time < targetMs) lo = mid + 1
+        else hi = mid
+      }
+      return lo
+    }
+
+    return {
+      w, h, plotW, mainPlotH, rsiPaneH, hasRSI, barStep,
+      idxToX, xToIdx, priceToY, yToPrice, timeToIdx, data,
+    }
+  }, [compact, activeIndicators, chartType])
+
+  // ── Main 60FPS Pure White TradingView Canvas Renderer ──
+  const render = useCallback(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const coords = getCoordinates()
+    if (!coords) return
+    const { w, h, plotW, mainPlotH, rsiPaneH, hasRSI, barStep, idxToX, xToIdx, priceToY, yToPrice, timeToIdx, data } = coords
+
+    // Light mode palette only
+    const CHART_BG = '#ffffff'
+    const GRID_LINE = '#e6e9ef'
+    const AXIS_TICK = '#c5cad4'
+    const AXIS_TEXT = '#131722'
+    const HOVER_BG = 'rgba(41, 98, 255, 0.08)'
+    const WATERMARK = 'rgba(19, 23, 34, 0.035)'
+    const LOADING_TEXT = '#787b86'
+
+    const dpr = window.devicePixelRatio || 1
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr)
+      canvas.height = Math.floor(h * dpr)
+    }
+
+    ctx.save()
+    ctx.scale(dpr, dpr)
+
+    // 1. Theme-aware background
+    ctx.fillStyle = CHART_BG
+    ctx.fillRect(0, 0, w, h)
+
+    if (data.length === 0) {
+      ctx.fillStyle = LOADING_TEXT
+      ctx.font = '13px Inter, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.fillText(`Loading ${symbol} chart...`, w / 2, h / 2)
+      ctx.restore()
+      return
+    }
+
+    // Institutional Prestige Watermark
+    if (!compact) {
+      ctx.save()
+      ctx.fillStyle = WATERMARK
+      ctx.font = '800 54px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Inter, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, plotW / 2, mainPlotH / 2)
+      ctx.restore()
+    }
+
+    const { startIdx, endIdx } = viewRef.current
+    if (viewRef.current.autoScale) {
+      const range = computePriceRange(data, startIdx, endIdx)
+      viewRef.current.priceMin = range.min
+      viewRef.current.priceMax = range.max
+    }
+
+    const candleW = Math.max(1.5, Math.min(20, barStep * 0.68))
+    const barCount = Math.max(5, endIdx - startIdx)
+
+    // 2. Smart Round Price Grid (#e6e9ef dotted) + Razor-Sharp Institutional Numbers (#131722)
+    ctx.lineWidth = 1
+
+    const { priceMin, priceMax } = viewRef.current
+    const priceSpan = Math.max(1e-8, priceMax - priceMin)
+    const targetTicks = compact ? 8 : Math.max(12, Math.floor(mainPlotH / 44))
+    const step = nicePriceStep(priceSpan, targetTicks)
+    const firstTick = Math.ceil(priceMin / step) * step
+
+    const lastCandle = data[data.length - 1]
+    const lastPriceY = lastCandle ? priceToY(lastCandle.close) : -999
+
+    for (let p = firstTick; p <= priceMax; p += step) {
+      const y = Math.round(priceToY(p)) + 0.5
+      if (y < 8 || y > mainPlotH - 8) continue
+
+      // Dotted horizontal grid line (Exact TradingView style)
+      ctx.setLineDash([1, 3])
+      ctx.strokeStyle = GRID_LINE
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.lineTo(plotW, y)
+      ctx.stroke()
+      ctx.setLineDash([])
+
+      // Axis Tick Mark (subtle)
+      ctx.strokeStyle = AXIS_TICK
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(plotW, y)
+      ctx.lineTo(plotW + 5, y)
+      ctx.stroke()
+
+      // Avoid overlapping with live price badge!
+      if (Math.abs(y - lastPriceY) < 20) continue
+
+      // Crisp bold price text — larger & clearer
+      ctx.fillStyle = AXIS_TEXT
+      ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Inter", "Roboto", sans-serif'
+      ctx.textAlign = 'right'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(formatAxisPrice(p, step), w - 7, y)
+      ctx.textBaseline = 'alphabetic'
+    }
+
+    const avgDuration = data.length > 1 ? (data[data.length - 1].time - data[0].time) / (data.length - 1) : 60000
+    const vGridStep = Math.max(1, Math.floor(barCount / (compact ? 4 : 9)))
+    ctx.textAlign = 'center'
+    const sI = Math.floor(startIdx)
+    const eI = Math.ceil(endIdx)
+    for (let i = sI; i <= eI; i++) {
+      if (i % vGridStep !== 0) continue
+      const x = Math.round(idxToX(i)) + 0.5
+      if (x < 0 || x > plotW) continue
+      ctx.setLineDash([1, 2])
+      ctx.strokeStyle = GRID_LINE
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, h - TIME_AXIS_H)
+      ctx.stroke()
+      ctx.setLineDash([])
+      ctx.fillStyle = AXIS_TEXT
+
+      let tMs: number
+      if (i < 0) {
+        tMs = data[0].time + i * avgDuration
+      } else if (i >= data.length) {
+        tMs = data[data.length - 1].time + (i - (data.length - 1)) * avgDuration
+      } else {
+        tMs = data[i].time
+      }
+      ctx.fillText(formatTimeLabel(tMs, timeframe), x, h - 8)
+    }
+
+    // Subtle Hover Candle Column Highlight
+    const hoverX = mouseRef.current.x
+    if (hoverX >= 0 && hoverX <= plotW && mouseRef.current.y <= mainPlotH) {
+      const hIdx = Math.min(data.length - 1, Math.max(0, Math.round(xToIdx(hoverX))))
+      const cx = idxToX(hIdx)
+      ctx.fillStyle = HOVER_BG
+      ctx.fillRect(cx - barStep * 0.5, 0, barStep, mainPlotH)
+    }
+
+    // Clip main plot
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, plotW, mainPlotH)
+    ctx.clip()
+
+    // 3. Volume Histogram (Bottom 20% in TradingView translucent teal/red)
+    const sIdx2 = Math.max(0, Math.floor(startIdx) - 1)
+    const eIdx2 = Math.min(data.length - 1, Math.ceil(endIdx) + 1)
+    let maxVol = 1
+    for (let i = sIdx2; i <= eIdx2; i++) {
+      if (data[i].volume > maxVol) maxVol = data[i].volume
+    }
+    const volMaxH = mainPlotH * 0.22
+    for (let i = sIdx2; i <= eIdx2; i++) {
+      const k = data[i]
+      const x = idxToX(i)
+      const vh = (k.volume / maxVol) * volMaxH
+      ctx.fillStyle = k.close >= k.open ? 'rgba(8, 153, 129, 0.35)' : 'rgba(242, 54, 69, 0.35)'
+      ctx.fillRect(x - candleW / 2, mainPlotH - vh, candleW, vh)
+    }
+
+    // 4. Candles / Price Series
+    if (chartType === 'line' || chartType === 'area') {
+      ctx.beginPath()
+      for (let i = sIdx2; i <= eIdx2; i++) {
+        const x = idxToX(i)
+        const y = priceToY(data[i].close)
+        if (i === sIdx2) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.strokeStyle = '#2962ff'
+      ctx.lineWidth = 2
+      ctx.stroke()
+
+      if (chartType === 'area') {
+        ctx.lineTo(idxToX(eIdx2), mainPlotH)
+        ctx.lineTo(idxToX(sIdx2), mainPlotH)
+        ctx.closePath()
+        const grad = ctx.createLinearGradient(0, 0, 0, mainPlotH)
+        grad.addColorStop(0, 'rgba(41, 98, 255, 0.24)')
+        grad.addColorStop(1, 'rgba(41, 98, 255, 0.0)')
+        ctx.fillStyle = grad
+        ctx.fill()
+      }
+    } else {
+      for (let i = sIdx2; i <= eIdx2; i++) {
+        const k = data[i]
+        const x = idxToX(i)
+        const isUp = k.close >= k.open
+        const color = isUp ? '#089981' : '#f23645'
+
+        const yHigh = priceToY(k.high)
+        const yLow = priceToY(k.low)
+        const yOpen = priceToY(k.open)
+        const yClose = priceToY(k.close)
+
+        ctx.strokeStyle = color
+        ctx.fillStyle = color
+        ctx.lineWidth = 1
+
+        if (chartType === 'bar') {
+          const px = Math.round(x) + 0.5
+          ctx.beginPath()
+          ctx.moveTo(px, yHigh); ctx.lineTo(px, yLow)
+          ctx.moveTo(px - candleW / 2, yOpen); ctx.lineTo(px, yOpen)
+          ctx.moveTo(px, yClose); ctx.lineTo(px + candleW / 2, yClose)
+          ctx.stroke()
+        } else {
+          const px = Math.round(x) + 0.5
+          ctx.beginPath()
+          ctx.moveTo(px, yHigh)
+          ctx.lineTo(px, yLow)
+          ctx.stroke()
+
+          const bodyTop = Math.min(yOpen, yClose)
+          const bodyH = Math.max(1.5, Math.abs(yClose - yOpen))
+          const bx = Math.round(x - candleW / 2)
+          const bw = Math.max(1, Math.round(candleW))
+          if (chartType === 'hollow' && isUp) {
+            ctx.strokeRect(bx + 0.5, bodyTop, bw, bodyH)
+          } else {
+            ctx.fillRect(bx, bodyTop, bw, bodyH)
+          }
+        }
+      }
+    }
+
+    // 5. Overlay Indicators
+    const closes = data.map((k) => k.close)
+    const ohlcv: OHLCV[] = data
+    activeIndicators.forEach((ind) => {
+      if (!ind.visible || ind.type === 'RSI') return
+
+      const drawLine = (vals: (number | null)[], color: string, dashed = false) => {
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.5
+        ctx.setLineDash(dashed ? [4, 3] : [])
+        ctx.beginPath()
+        let started = false
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const v = vals[i]
+          if (v === null || v === undefined) continue
+          const x = idxToX(i)
+          const y = priceToY(v)
+          if (!started) { ctx.moveTo(x, y); started = true }
+          else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+        ctx.setLineDash([])
+      }
+
+      if (ind.type === 'SMA') drawLine(SMA(closes, ind.params.period || 20), ind.color)
+      else if (ind.type === 'EMA') drawLine(EMA(closes, ind.params.period || 20), ind.color)
+      else if (ind.type === 'WMA') drawLine(WMA(closes, ind.params.period || 20), ind.color)
+      else if (ind.type === 'VWAP') drawLine(VWAP(ohlcv), ind.color, true)
+      else if (ind.type === 'BB') {
+        const bb = BollingerBands(closes, ind.params.period || 20, ind.params.std || 2)
+        drawLine(bb.map((b) => b.upper), ind.color)
+        drawLine(bb.map((b) => b.middle), ind.color, true)
+        drawLine(bb.map((b) => b.lower), ind.color)
+      }
+    })
+
+    // 6. Backtest Markers
+    if (!compact && backtestResult && backtestResult.trades.length > 0) {
+      backtestResult.trades.forEach((t) => {
+        const eI = timeToIdx(Math.floor(t.entryTime / 1000))
+        if (eI >= sIdx2 && eI <= eIdx2) {
+          const x = idxToX(eI)
+          const y = priceToY(data[eI].low) + 12
+          ctx.fillStyle = '#089981'
+          ctx.beginPath()
+          ctx.moveTo(x, y - 8); ctx.lineTo(x - 5, y); ctx.lineTo(x + 5, y)
+          ctx.closePath(); ctx.fill()
+        }
+        const xI = timeToIdx(Math.floor(t.exitTime / 1000))
+        if (xI >= sIdx2 && xI <= eIdx2) {
+          const x = idxToX(xI)
+          const y = priceToY(data[xI].high) - 12
+          ctx.fillStyle = t.pnlPercent >= 0 ? '#2962ff' : '#f23645'
+          ctx.beginPath()
+          ctx.moveTo(x, y + 8); ctx.lineTo(x - 5, y); ctx.lineTo(x + 5, y)
+          ctx.closePath(); ctx.fill()
+        }
+      })
+    }
+
+    // 7. Interactive Drawings (Selectable & Draggable with Handles)
+    if (!drawingsHidden && !compact) {
+      const symbolDrawings = drawings.filter((d) => d.symbol === symbol)
+      const allDrawings: (ChartDrawing | (Omit<ChartDrawing, 'id'> & { id: string }))[] = draftDrawing
+        ? [...symbolDrawings, { ...draftDrawing, id: 'draft' }]
+        : symbolDrawings
+
+      for (const d of allDrawings) {
+        const isSelected = d.id === selectedDrawingId
+        const x1 = idxToX(timeToIdx(d.p1.time))
+        const y1 = priceToY(d.p1.price)
+        const x2 = idxToX(timeToIdx(d.p2.time))
+        const y2 = priceToY(d.p2.price)
+
+        const drawColor = d.color || '#2962ff'
+        const drawWidth = d.lineWidth || (isSelected ? 2.5 : 1.8)
+
+        ctx.strokeStyle = drawColor
+        ctx.fillStyle = drawColor
+        ctx.lineWidth = drawWidth
+
+        if (d.tool === 'horizontal_line') {
+          ctx.beginPath(); ctx.moveTo(0, y1); ctx.lineTo(plotW, y1); ctx.stroke()
+          if (isSelected) {
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
+            ctx.beginPath(); ctx.arc(plotW - 14, y1, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+          }
+          continue
+        }
+
+        if (d.tool === 'vertical_line') {
+          ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, mainPlotH); ctx.stroke()
+          continue
+        }
+
+        if (d.tool === 'cross_line') {
+          ctx.beginPath()
+          ctx.moveTo(0, y1); ctx.lineTo(plotW, y1)
+          ctx.moveTo(x1, 0); ctx.lineTo(x1, mainPlotH)
+          ctx.stroke()
+          continue
+        }
+
+        if (d.tool === 'trend_line' || d.tool === 'ray' || d.tool === 'extended_line' || d.tool === 'info_line') {
+          ctx.beginPath(); ctx.moveTo(x1, y1)
+          if (d.tool === 'ray' && x2 !== x1) {
+            const slope = (y2 - y1) / (x2 - x1)
+            const endX = x2 > x1 ? plotW : 0
+            ctx.lineTo(endX, y1 + slope * (endX - x1))
+          } else if (d.tool === 'extended_line' && x2 !== x1) {
+            const slope = (y2 - y1) / (x2 - x1)
+            ctx.moveTo(0, y1 - slope * x1)
+            ctx.lineTo(plotW, y1 + slope * (plotW - x1))
+          } else {
+            ctx.lineTo(x2, y2)
+          }
+          ctx.stroke()
+
+          if (d.tool === 'info_line' && !isSelected) {
+            const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2
+            const diffPrice = d.p2.price - d.p1.price
+            const pct = (diffPrice / d.p1.price) * 100
+            const infoTxt = `${diffPrice >= 0 ? '+' : ''}${diffPrice.toFixed(2)} (${pct.toFixed(2)}%)`
+            ctx.fillStyle = '#131722'
+            ctx.fillRect(midX - 45, midY - 20, 90, 18)
+            ctx.fillStyle = '#ffffff'
+            ctx.font = '10px Inter, sans-serif'
+            ctx.textAlign = 'center'
+            ctx.fillText(infoTxt, midX, midY - 7)
+          }
+
+          const radius = 3
+          ctx.fillStyle = '#ffffff'
+          ctx.strokeStyle = drawColor
+          ctx.lineWidth = 1.5
+            ;[[x1, y1], [x2, y2]].forEach(([hx, hy]) => {
+              ctx.beginPath(); ctx.arc(hx, hy, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+            })
+        } else if (d.tool === 'parallel_channel') {
+          const dy = 35
+          ctx.beginPath()
+          ctx.moveTo(x1, y1); ctx.lineTo(x2, y2)
+          ctx.moveTo(x1, y1 + dy); ctx.lineTo(x2, y2 + dy)
+          ctx.stroke()
+          ctx.setLineDash([4, 4])
+          ctx.beginPath(); ctx.moveTo(x1, y1 + dy / 2); ctx.lineTo(x2, y2 + dy / 2); ctx.stroke()
+          ctx.setLineDash([])
+          ctx.fillStyle = hexToRgba(drawColor, 0.12)
+          ctx.beginPath()
+          ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 + dy); ctx.lineTo(x1, y1 + dy)
+          ctx.closePath(); ctx.fill()
+        } else if (d.tool === 'rectangle') {
+          const rx = Math.min(x1, x2), ry = Math.min(y1, y2)
+          const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1)
+          ctx.fillStyle = hexToRgba(drawColor, 0.15)
+          ctx.fillRect(rx, ry, rw, rh)
+          ctx.strokeRect(rx, ry, rw, rh)
+          if (isSelected) {
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
+              ;[[rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh]].forEach(([hx, hy]) => {
+                ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+              })
+          }
+        } else if (d.tool === 'ellipse') {
+          const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2
+          const rx = Math.max(5, Math.abs(x2 - x1) / 2)
+          const ry = Math.max(5, Math.abs(y2 - y1) / 2)
+          ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
+          ctx.fillStyle = hexToRgba(drawColor, 0.15); ctx.fill(); ctx.stroke()
+          if (isSelected) {
+            ctx.setLineDash([3, 3])
+            ctx.strokeStyle = drawColor
+            ctx.lineWidth = 1
+            ctx.strokeRect(cx - rx, cy - ry, rx * 2, ry * 2)
+            ctx.setLineDash([])
+
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
+            ;[
+              [x1, y1], [x2, y2], [x1, y2], [x2, y1],
+              [cx, cy - ry], [cx, cy + ry], [cx - rx, cy], [cx + rx, cy]
+            ].forEach(([hx, hy]) => {
+              ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+            })
+          }
+        } else if (d.tool === 'triangle') {
+          const midX = (x1 + x2) / 2
+          ctx.beginPath(); ctx.moveTo(midX, y1); ctx.lineTo(x2, y2); ctx.lineTo(x1, y2); ctx.closePath()
+          ctx.fillStyle = hexToRgba(drawColor, 0.15); ctx.fill(); ctx.stroke()
+        } else if (d.tool === 'text' || d.tool === 'callout') {
+          if (!isSelected) {
+            const txt = d.text || 'Note'
+            ctx.font = '12px Inter, sans-serif'
+            const tw = ctx.measureText(txt).width + 14
+            ctx.fillStyle = '#ffffff'
+            ctx.fillRect(x1, y1 - 22, tw, 22)
+            ctx.strokeStyle = drawColor; ctx.strokeRect(x1, y1 - 22, tw, 22)
+            ctx.fillStyle = '#131722'
+            ctx.fillText(txt, x1 + 7, y1 - 7)
+          }
+        } else if (d.tool === 'arrow') {
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke()
+          const angle = Math.atan2(y2 - y1, x2 - x1)
+          ctx.beginPath()
+          ctx.moveTo(x2, y2)
+          ctx.lineTo(x2 - 12 * Math.cos(angle - Math.PI / 6), y2 - 12 * Math.sin(angle - Math.PI / 6))
+          ctx.lineTo(x2 - 12 * Math.cos(angle + Math.PI / 6), y2 - 12 * Math.sin(angle + Math.PI / 6))
+          ctx.closePath(); ctx.fillStyle = drawColor; ctx.fill()
+        } else if (d.tool === 'fibonacci_retracement') {
+          if (!isSelected) {
+            const lx = Math.min(x1, x2), rx = Math.max(x1, x2)
+            const diff = d.p2.price - d.p1.price
+            FIB_LEVELS.forEach((lvl, idx) => {
+              const lp = d.p1.price + diff * lvl
+              const ly = priceToY(lp)
+              const colors = ['#787b86', '#f23645', '#ff7b1c', '#089981', '#2962ff', '#8957e5', '#787b86']
+              ctx.strokeStyle = colors[idx % colors.length]
+              ctx.setLineDash(lvl === 0.5 || lvl === 0.618 ? [] : [4, 3])
+              ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(rx, ly); ctx.stroke(); ctx.setLineDash([])
+              ctx.fillStyle = colors[idx % colors.length]
+              ctx.font = '10px Inter, sans-serif'
+              ctx.textAlign = 'left'
+              ctx.fillText(`${lvl} (${lp.toFixed(2)})`, lx + 4, ly - 3)
+            })
+          }
+          ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 1.5
+            ;[[x1, y1], [x2, y2]].forEach(([hx, hy]) => {
+              ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+            })
+        } else if (d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range') {
+          const rx = Math.min(x1, x2), ry = Math.min(y1, y2)
+          const pct = ((d.p2.price - d.p1.price) / d.p1.price) * 100
+          const isPos = pct >= 0
+          ctx.fillStyle = isPos ? 'rgba(8, 153, 129, 0.14)' : 'rgba(242, 54, 69, 0.14)'
+          ctx.strokeStyle = isPos ? '#089981' : '#f23645'
+          ctx.fillRect(rx, ry, Math.abs(x2 - x1), Math.abs(y2 - y1))
+          ctx.strokeRect(rx, ry, Math.abs(x2 - x1), Math.abs(y2 - y1))
+          if (!isSelected) {
+            const lbl = `${isPos ? '+' : ''}${(d.p2.price - d.p1.price).toFixed(2)} (${isPos ? '+' : ''}${pct.toFixed(2)}%)`
+            ctx.fillStyle = isPos ? '#089981' : '#f23645'
+            ctx.fillRect(rx, ry - 19, Math.max(125, lbl.length * 7), 18)
+            ctx.fillStyle = '#ffffff'
+            ctx.font = 'bold 10px Inter, sans-serif'
+            ctx.textAlign = 'left'
+            ctx.fillText(lbl, rx + 6, ry - 6)
+          }
+        } else if (d.tool === 'long_position' || d.tool === 'short_position') {
+          const isLong = d.tool === 'long_position'
+          const entryP = d.p1.price
+          const targetP = d.targetPrice ?? (isLong ? (d.p2.price > entryP ? d.p2.price : entryP * 1.025) : (d.p2.price < entryP ? d.p2.price : entryP * 0.975))
+          const stopP = d.stopPrice ?? (isLong ? entryP - Math.abs(targetP - entryP) / 2 : entryP + Math.abs(entryP - targetP) / 2)
+
+          const yEntry = priceToY(entryP)
+          const yTarget = priceToY(targetP)
+          const yStop = priceToY(stopP)
+
+          const lx = Math.min(x1, x2)
+          const rx = Math.max(x1, x2, lx + 150)
+          const bw = rx - lx
+          const midX = lx + bw / 2
+
+          // ── Target zone (soft emerald) ──
+          const tgTopY = Math.min(yEntry, yTarget)
+          const tgH = Math.max(4, Math.abs(yTarget - yEntry))
+          ctx.fillStyle = 'rgba(8, 153, 129, 0.13)'
+          ctx.fillRect(lx, tgTopY, bw, tgH)
+          ctx.strokeStyle = 'rgba(8, 153, 129, 0.5)'
+          ctx.lineWidth = 1.5
+          ctx.strokeRect(lx, tgTopY, bw, tgH)
+
+          // ── Stop zone (soft coral) ──
+          const spTopY = Math.min(yEntry, yStop)
+          const spH = Math.max(4, Math.abs(yStop - yEntry))
+          ctx.fillStyle = 'rgba(242, 54, 69, 0.13)'
+          ctx.fillRect(lx, spTopY, bw, spH)
+          ctx.strokeStyle = 'rgba(242, 54, 69, 0.5)'
+          ctx.lineWidth = 1.5
+          ctx.strokeRect(lx, spTopY, bw, spH)
+
+          // ── Entry line ──
+          ctx.strokeStyle = isLong ? 'rgba(8, 153, 129, 0.9)' : 'rgba(242, 54, 69, 0.9)'
+          ctx.lineWidth = 2
+          ctx.setLineDash([6, 3])
+          ctx.beginPath()
+          ctx.moveTo(lx, yEntry)
+          ctx.lineTo(rx, yEntry)
+          ctx.stroke()
+          ctx.setLineDash([])
+
+          // Metrics
+          const targetDiff = isLong ? targetP - entryP : entryP - targetP
+          const targetPct = (targetDiff / entryP) * 100
+          const stopDiff = isLong ? entryP - stopP : stopP - entryP
+          const stopPct = (stopDiff / entryP) * 100
+          const rr = stopDiff > 0 ? (targetDiff / stopDiff) : 1
+
+          if (!isSelected) {
+            // ── Target zone text ──
+            ctx.save()
+            ctx.font = 'bold 11.5px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+            ctx.fillStyle = '#089981'
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'top'
+            const tgLabelY = isLong ? tgTopY + 6 : tgTopY + tgH - 32
+            if (tgH > 30) {
+              ctx.fillText(`▲ ${formatPriceWithPrecision(targetP, step)}`, lx + 8, tgLabelY)
+              ctx.font = '10px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+              ctx.fillStyle = 'rgba(8, 153, 129, 0.75)'
+              ctx.fillText(`+${targetPct.toFixed(2)}%  R:R ${rr.toFixed(2)}`, lx + 8, tgLabelY + 15)
+            }
+            ctx.restore()
+
+            // ── Stop zone text ──
+            ctx.save()
+            ctx.font = 'bold 11.5px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+            ctx.fillStyle = '#f23645'
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'top'
+            const spLabelY = isLong ? spTopY + spH - 32 : spTopY + 6
+            if (spH > 30) {
+              ctx.fillText(`▼ ${formatPriceWithPrecision(stopP, step)}`, lx + 8, spLabelY)
+              ctx.font = '10px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+              ctx.fillStyle = 'rgba(242, 54, 69, 0.75)'
+              ctx.fillText(`-${stopPct.toFixed(2)}%`, lx + 8, spLabelY + 15)
+            }
+            ctx.restore()
+          }
+
+          if (!isSelected) {
+            // ── Floating Pill Badge at Entry ──
+            const badgeText = `${isLong ? 'LONG' : 'SHORT'}  R:R ${rr.toFixed(2)}`
+            ctx.save()
+            ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+            const btw = ctx.measureText(badgeText).width + 28
+            const bth = 24
+            const badgeX = midX - btw / 2
+            const badgeY2 = yEntry - bth / 2
+
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.14)'
+            ctx.shadowBlur = 8
+            ctx.shadowOffsetY = 2
+            ctx.fillStyle = '#ffffff'
+            ctx.strokeStyle = isLong ? 'rgba(8, 153, 129, 0.5)' : 'rgba(242, 54, 69, 0.5)'
+            ctx.lineWidth = 1.5
+            if (typeof (ctx as any).roundRect === 'function') {
+              ctx.beginPath();
+              (ctx as any).roundRect(badgeX, badgeY2, btw, bth, 12)
+              ctx.fill(); ctx.stroke()
+            } else {
+              ctx.fillRect(badgeX, badgeY2, btw, bth)
+              ctx.strokeRect(badgeX, badgeY2, btw, bth)
+            }
+            ctx.restore()
+
+            // Dot + text in badge
+            ctx.fillStyle = isLong ? '#089981' : '#f23645'
+            ctx.beginPath()
+            ctx.arc(badgeX + 10, yEntry, 4, 0, Math.PI * 2)
+            ctx.fill()
+
+            ctx.fillStyle = '#131722'
+            ctx.textAlign = 'center'
+            ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Inter", sans-serif'
+            ctx.fillText(badgeText, midX + 5, yEntry + 4)
+
+            // ── RIGHT AXIS LABELS (Target / Entry / Stop price badges) ──
+            // Target price on right axis
+            ctx.fillStyle = '#089981'
+            ctx.beginPath()
+            if (typeof (ctx as any).roundRect === 'function') {
+              (ctx as any).roundRect(plotW, yTarget - 10, PRICE_AXIS_W, 20, [3, 0, 0, 3])
+            } else { ctx.rect(plotW, yTarget - 10, PRICE_AXIS_W, 20) }
+            ctx.fill()
+            ctx.fillStyle = '#ffffff'
+            ctx.font = 'bold 11px -apple-system, sans-serif'
+            ctx.textAlign = 'right'
+            ctx.fillText(formatPriceWithPrecision(targetP, step), w - 6, yTarget + 4)
+
+            // Stop price on right axis
+            ctx.fillStyle = '#f23645'
+            ctx.beginPath()
+            if (typeof (ctx as any).roundRect === 'function') {
+              (ctx as any).roundRect(plotW, yStop - 10, PRICE_AXIS_W, 20, [3, 0, 0, 3])
+            } else { ctx.rect(plotW, yStop - 10, PRICE_AXIS_W, 20) }
+            ctx.fill()
+            ctx.fillStyle = '#ffffff'
+            ctx.font = 'bold 11px -apple-system, sans-serif'
+            ctx.textAlign = 'right'
+            ctx.fillText(formatPriceWithPrecision(stopP, step), w - 6, yStop + 4)
+          }
+
+          // ── Interactive Handles (always visible, small size) ──
+          const handleR = 4
+
+          // Target handle (green circle with arrow)
+          ctx.fillStyle = '#089981'
+          ctx.beginPath()
+          ctx.arc(rx - 14, yTarget, handleR, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.fillStyle = '#ffffff'
+          ctx.font = 'bold 8px sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText('▲', rx - 14, yTarget + 0.5)
+          ctx.textBaseline = 'alphabetic'
+
+          // Stop handle (red circle with arrow)
+          ctx.fillStyle = '#f23645'
+          ctx.beginPath()
+          ctx.arc(rx - 14, yStop, handleR, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.fillStyle = '#ffffff'
+          ctx.font = 'bold 8px sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText('▼', rx - 14, yStop + 0.5)
+          ctx.textBaseline = 'alphabetic'
+        }
+      }
+    }
+
+    // 8. Live Current Price Line (Dashed) — STOPS at last candle, doesn't trail to right edge
+    const lastK = data[data.length - 1]
+    const lastY = priceToY(lastK.close)
+    const isLastUp = lastK.close >= lastK.open
+    const lastCandleX = idxToX(data.length - 1)
+    // Only draw from left edge to the last candle X position (not to plotW)
+    const lineEndX = Math.min(plotW, lastCandleX + barStep * 0.5)
+    ctx.strokeStyle = isLastUp ? '#089981' : '#f23645'
+    ctx.lineWidth = 1
+    ctx.setLineDash([2, 3])
+    ctx.beginPath()
+    ctx.moveTo(0, lastY)
+    ctx.lineTo(lineEndX, lastY)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    ctx.restore() // end main plot clip
+
+    // Current Price Badge + Countdown on Right Axis (Exact TradingView style)
+    const showCd = !timeframe.includes('M') && !timeframe.includes('w') && countdown.length > 0
+    const badgeH = showCd ? 26 : 20
+    const badgeY = lastY - badgeH / 2
+    ctx.fillStyle = isLastUp ? '#089981' : '#f23645'
+    ctx.beginPath()
+    if (typeof (ctx as any).roundRect === 'function') {
+      (ctx as any).roundRect(plotW, badgeY, PRICE_AXIS_W, badgeH, [3, 0, 0, 3])
+    } else {
+      ctx.rect(plotW, badgeY, PRICE_AXIS_W, badgeH)
+    }
+    ctx.fill()
+
+    ctx.fillStyle = '#ffffff'
+    ctx.textAlign = 'right'
+    ctx.font = 'bold 12px Inter, -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+    const lastPText = formatPriceWithPrecision(lastK.close, step)
+    if (showCd) {
+      ctx.fillText(lastPText, w - 8, lastY - 2)
+      ctx.font = '500 10px Inter, -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(countdown, w - 8, lastY + 9)
+    } else {
+      ctx.fillText(lastPText, w - 8, lastY + 4)
+    }
+
+    // Volume Tag on Right Axis (Exact TradingView teal badge as in image: e.g. 16.29 K)
+    if (lastK.volume > 0) {
+      const volY = mainPlotH - 16
+      ctx.fillStyle = '#089981'
+      ctx.beginPath()
+      if (typeof (ctx as any).roundRect === 'function') {
+        (ctx as any).roundRect(plotW, volY - 8, PRICE_AXIS_W, 16, [3, 0, 0, 3])
+      } else {
+        ctx.rect(plotW, volY - 8, PRICE_AXIS_W, 16)
+      }
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+      ctx.textAlign = 'right'
+      ctx.fillText(fmtVol(lastK.volume), w - 8, volY + 3.5)
+    }
+
+    // 9. RSI Sub-Pane
+    if (hasRSI) {
+      const rsiTop = mainPlotH
+      ctx.strokeStyle = '#e0e3eb'
+      ctx.lineWidth = 1
+      ctx.beginPath(); ctx.moveTo(0, rsiTop); ctx.lineTo(w, rsiTop); ctx.stroke()
+
+      const rsiInd = activeIndicators.find((i) => i.visible && i.type === 'RSI')!
+      const rsiVals = RSI(closes, rsiInd.params.period || 14)
+      const y70 = rsiTop + rsiPaneH * 0.3
+      const y30 = rsiTop + rsiPaneH * 0.7
+
+      ctx.fillStyle = 'rgba(137, 87, 229, 0.06)'
+      ctx.fillRect(0, y70, plotW, y30 - y70)
+
+      ctx.strokeStyle = 'rgba(120, 123, 134, 0.3)'
+      ctx.setLineDash([3, 3])
+      ctx.beginPath(); ctx.moveTo(0, y70); ctx.lineTo(plotW, y70); ctx.moveTo(0, y30); ctx.lineTo(plotW, y30); ctx.stroke()
+      ctx.setLineDash([])
+
+      ctx.strokeStyle = rsiInd.color || '#8957e5'
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      let started = false
+      for (let i = sIdx2; i <= eIdx2; i++) {
+        const rv = rsiVals[i]
+        if (rv === null) continue
+        const x = idxToX(i)
+        const y = rsiTop + rsiPaneH - (rv / 100) * rsiPaneH
+        if (!started) { ctx.moveTo(x, y); started = true }
+        else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+
+      ctx.fillStyle = '#787b86'
+      ctx.font = '10px Inter, sans-serif'
+      ctx.textAlign = 'left'
+      ctx.fillText(`RSI(${rsiInd.params.period || 14})`, 8, rsiTop + 14)
+    }
+
+    // 10. Crisp Axis Borders (#e0e3eb)
+    ctx.strokeStyle = '#e0e3eb'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(plotW + 0.5, 0); ctx.lineTo(plotW + 0.5, h - TIME_AXIS_H)
+    ctx.moveTo(0, h - TIME_AXIS_H + 0.5); ctx.lineTo(w, h - TIME_AXIS_H + 0.5)
+    ctx.stroke()
+
+    // 11. Crosshair (#9598a1)
+    const { x: mx, y: my } = mouseRef.current
+    if (mx >= 0 && mx <= plotW && my >= 0 && my <= h - TIME_AXIS_H) {
+      ctx.strokeStyle = '#9598a1'
+      ctx.lineWidth = 1
+      ctx.setLineDash([4, 4])
+      ctx.beginPath()
+      ctx.moveTo(mx, 0); ctx.lineTo(mx, h - TIME_AXIS_H)
+      ctx.moveTo(0, my); ctx.lineTo(plotW, my)
+      ctx.stroke()
+      ctx.setLineDash([])
+
+      if (my <= mainPlotH) {
+        const hp = yToPrice(my)
+        const crossH = 20
+        const crossY = my - crossH / 2
+        ctx.fillStyle = '#131722'
+        ctx.beginPath()
+        if (typeof (ctx as any).roundRect === 'function') {
+          (ctx as any).roundRect(plotW, crossY, PRICE_AXIS_W, crossH, [3, 0, 0, 3])
+        } else {
+          ctx.rect(plotW, crossY, PRICE_AXIS_W, crossH)
+        }
+        ctx.fill()
+
+        // (+) plus icon on left (Exact TradingView style as in user screenshot)
+        const plusX = plotW + 11
+        const plusY = my
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 1.2
+        ctx.beginPath(); ctx.arc(plusX, plusY, 5, 0, Math.PI * 2); ctx.stroke()
+        ctx.beginPath()
+        ctx.moveTo(plusX - 2.5, plusY); ctx.lineTo(plusX + 2.5, plusY)
+        ctx.moveTo(plusX, plusY - 2.5); ctx.lineTo(plusX, plusY + 2.5)
+        ctx.stroke()
+
+        // White price text right aligned
+        ctx.fillStyle = '#ffffff'
+        ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+        ctx.textAlign = 'right'
+        const hpText = formatPriceWithPrecision(hp, step)
+        ctx.fillText(hpText, w - 8, my + 4)
+      }
+
+      const rawHIdx = xToIdx(mx)
+      let hoverTimeMs: number
+      const lastK = data[data.length - 1]
+      const firstK = data[0]
+      const avgDur = data.length > 1 ? (lastK.time - firstK.time) / (data.length - 1) : 60000
+      if (rawHIdx >= data.length) {
+        hoverTimeMs = lastK.time + (rawHIdx - (data.length - 1)) * avgDur
+      } else if (rawHIdx < 0) {
+        hoverTimeMs = firstK.time + rawHIdx * avgDur
+      } else {
+        hoverTimeMs = data[Math.max(0, Math.min(data.length - 1, Math.round(rawHIdx)))].time
+      }
+      const hTime = formatTimeLabel(hoverTimeMs, timeframe)
+      ctx.fillStyle = '#131722'
+      ctx.fillRect(mx - 34, h - TIME_AXIS_H, 68, TIME_AXIS_H)
+      ctx.fillStyle = '#ffffff'
+      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.fillText(hTime, mx, h - 8)
+    }
+
+    ctx.restore()
+  }, [symbol, timeframe, chartType, compact, activeIndicators, backtestResult, drawings, draftDrawing, drawingsHidden, selectedDrawingId, countdown, computePriceRange, getCoordinates])
+
+  // Data fetching
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    Promise.all([
+      fetchKlines(symbol, timeframe, 1000),
+      fetchTicker24h(symbol).catch(() => null),
+    ]).then(([klines, ticker]) => {
+      if (!active) return
+      klinesRef.current = klines
+      viewRef.current.startIdx = Math.max(0, klines.length - (compact ? 68 : 130))
+      viewRef.current.endIdx = klines.length + 8
+      viewRef.current.autoScale = true
+      setAutoScaleUi(true)
+      if (!compact) {
+        setKlines(klines)
+        const last = klines[klines.length - 1]
+        const prev = klines[klines.length - 2]
+        if (last) { setCurrentPrice(last.close); setOHLC(last.open, last.high, last.low, last.close); setVolume(last.volume) }
+        if (prev) setPrevClose(prev.close)
+        if (ticker) set24hStats(ticker.high24h, ticker.low24h, ticker.volume24h, ticker.change, ticker.changePercent)
+      }
+      setLoading(false)
+      render()
+    }).catch(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [symbol, timeframe, compact])
+
+  // Live WebSocket
+  useEffect(() => {
+    if (!compact) setConnected(false)
+    const unsub = binanceWS.subscribeKline(symbol, timeframe, (kline) => {
+      if (!compact) setConnected(true)
+      const list = klinesRef.current
+      if (list.length > 0) {
+        const last = list[list.length - 1]
+        // If it belongs to current bar or nearby in time
+        const barDuration = list.length > 1 ? Math.abs(last.time - list[list.length - 2].time) : 60000
+        if (kline.time === last.time || Math.abs(kline.time - last.time) < barDuration * 0.85) {
+          list[list.length - 1] = {
+            ...last,
+            close: kline.close,
+            high: Math.max(last.high, kline.high),
+            low: Math.min(last.low, kline.low),
+            volume: kline.volume || last.volume,
+          }
+        } else if (kline.time > last.time) {
+          list.push(kline)
+          viewRef.current.startIdx += 1
+          viewRef.current.endIdx += 1
+        }
+      } else {
+        list.push(kline)
+      }
+      if (!compact) {
+        setCurrentPrice(kline.close)
+        setOHLC(kline.open, kline.high, kline.low, kline.close)
+        setVolume(kline.volume)
+      }
+      render()
+    })
+    return () => { unsub(); if (!compact) setConnected(false) }
+  }, [symbol, timeframe, compact, render, setCurrentPrice, setOHLC, setVolume, setConnected])
+
+  useEffect(() => { render() }, [render])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const obs = new ResizeObserver(() => render())
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [render])
+
+  // Hit-testing
+  const findDrawingHit = useCallback((x: number, y: number) => {
+    const coords = getCoordinates()
+    if (!coords) return null
+    const { idxToX, priceToY, timeToIdx } = coords
+    const symbolDrawings = drawings.filter((d) => d.symbol === symbol)
+
+    for (let i = symbolDrawings.length - 1; i >= 0; i--) {
+      const d = symbolDrawings[i]
+      const x1 = idxToX(timeToIdx(d.p1.time))
+      const y1 = priceToY(d.p1.price)
+      const x2 = idxToX(timeToIdx(d.p2.time))
+      const y2 = priceToY(d.p2.price)
+
+      if (d.tool !== 'long_position' && d.tool !== 'short_position') {
+        if (Math.hypot(x - x1, y - y1) <= 12) return { drawing: d, part: 'p1' as const }
+        if (d.tool !== 'horizontal_line' && Math.hypot(x - x2, y - y2) <= 12) return { drawing: d, part: 'p2' as const }
+      }
+
+      if (d.tool === 'horizontal_line') {
+        if (Math.abs(y - y1) <= 8) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'vertical_line') {
+        if (Math.abs(x - x1) <= 8) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'trend_line' || d.tool === 'ray' || d.tool === 'extended_line' || d.tool === 'info_line' || d.tool === 'arrow') {
+        if (distToSegment(x, y, x1, y1, x2, y2) <= 10) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'long_position' || d.tool === 'short_position') {
+        const isLong = d.tool === 'long_position'
+        const entryP = d.p1.price
+        const targetP = d.targetPrice ?? (isLong ? (d.p2.price > entryP ? d.p2.price : entryP * 1.025) : (d.p2.price < entryP ? d.p2.price : entryP * 0.975))
+        const stopP = d.stopPrice ?? (isLong ? entryP - Math.abs(targetP - entryP) / 2 : entryP + Math.abs(entryP - targetP) / 2)
+
+        const yEntry = priceToY(entryP)
+        const yTarget = priceToY(targetP)
+        const yStop = priceToY(stopP)
+
+        const lx = Math.min(x1, x2)
+        const rx = Math.max(x1, x2, lx + 150)
+        const midX = lx + (rx - lx) / 2
+
+        // Small circular handle at Target (right side)
+        if (Math.hypot(x - (rx - 14), y - yTarget) <= 14) {
+          return { drawing: d, part: 'target' as const }
+        }
+        // Small circular handle at Stop (right side)
+        if (Math.hypot(x - (rx - 14), y - yStop) <= 14) {
+          return { drawing: d, part: 'stop' as const }
+        }
+        // Small circular handle at right edge (duration)
+        if (Math.hypot(x - rx, y - yEntry) <= 14) {
+          return { drawing: d, part: 'width' as const }
+        }
+        // Small circular handle at left edge (start)
+        if (Math.hypot(x - lx, y - yEntry) <= 14) {
+          return { drawing: d, part: 'p1' as const }
+        }
+
+        // ANYWHERE ELSE inside the box: body dragging (moves entire position in 2D freely!)
+        const minY = Math.min(yEntry, yTarget, yStop)
+        const maxY = Math.max(yEntry, yTarget, yStop)
+        if (x >= lx - 6 && x <= rx + 6 && y >= minY - 6 && y <= maxY + 6) {
+          return { drawing: d, part: 'body' as const }
+        }
+      } else if (d.tool === 'rectangle' || d.tool === 'parallel_channel' || d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range') {
+        const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
+        const minY = Math.min(y1, y2), maxY = Math.max(y1, y2)
+        if (x >= minX - 6 && x <= maxX + 6 && y >= minY - 6 && y <= maxY + 6) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'fibonacci_retracement') {
+        const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
+        if (x >= minX && x <= maxX) {
+          const diff = d.p2.price - d.p1.price
+          for (const lvl of FIB_LEVELS) {
+            const ly = priceToY(d.p1.price + diff * lvl)
+            if (Math.abs(y - ly) <= 8) return { drawing: d, part: 'body' as const }
+          }
+        }
+      } else if (d.tool === 'ellipse') {
+        const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2
+        const rx = Math.max(5, Math.abs(x2 - x1) / 2), ry = Math.max(5, Math.abs(y2 - y1) / 2)
+
+        if (
+          Math.hypot(x - x1, y - y1) <= 12 ||
+          Math.hypot(x - (cx - rx), y - cy) <= 12 ||
+          Math.hypot(x - cx, y - (cy - ry)) <= 12 ||
+          Math.hypot(x - x1, y - y2) <= 12
+        ) {
+          return { drawing: d, part: 'p1' as const }
+        }
+        if (
+          Math.hypot(x - x2, y - y2) <= 12 ||
+          Math.hypot(x - (cx + rx), y - cy) <= 12 ||
+          Math.hypot(x - cx, y - (cy + ry)) <= 12 ||
+          Math.hypot(x - x2, y - y1) <= 12
+        ) {
+          return { drawing: d, part: 'p2' as const }
+        }
+        if (Math.pow((x - cx) / rx, 2) + Math.pow((y - cy) / ry, 2) <= 1.25) {
+          return { drawing: d, part: 'body' as const }
+        }
+      }
+    }
+    return null
+  }, [drawings, symbol, getCoordinates])
+
+  const getChartPoint = useCallback((clientX: number, clientY: number) => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const coords = getCoordinates()
+    if (!coords || coords.data.length === 0) return null
+    const { plotW, mainPlotH, xToIdx, yToPrice, data } = coords
+
+    const rect = canvas.getBoundingClientRect()
+    const x = clientX - rect.left
+    const y = clientY - rect.top
+
+    const rawIdx = xToIdx(x)
+    const lastK = data[data.length - 1]
+    const firstK = data[0]
+    const avgDuration = data.length > 1 ? (lastK.time - firstK.time) / (data.length - 1) : 60000
+
+    let timeSec: number
+    let candle: KlineData | null = null
+
+    if (rawIdx >= data.length) {
+      const futureMs = lastK.time + (rawIdx - (data.length - 1)) * avgDuration
+      timeSec = Math.floor(futureMs / 1000)
+    } else if (rawIdx < 0) {
+      const pastMs = firstK.time + rawIdx * avgDuration
+      timeSec = Math.floor(pastMs / 1000)
+    } else {
+      const idx = Math.max(0, Math.min(data.length - 1, Math.round(rawIdx)))
+      candle = data[idx]
+      timeSec = Math.floor(candle.time / 1000)
+    }
+
+    const rawPrice = yToPrice(y)
+    let price = rawPrice
+    if (isMagnet && candle) {
+      price = [candle.open, candle.high, candle.low, candle.close].reduce((a, b) => (Math.abs(b - rawPrice) < Math.abs(a - rawPrice) ? b : a))
+    }
+    return { x, y, plotW, mainPlotH, time: timeSec, price, candle }
+  }, [getCoordinates, isMagnet])
+
+  const isDrawingMode = !compact && !drawingsLocked && activeTool !== 'cursor' && activeTool !== 'crosshair'
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const pt = getChartPoint(e.clientX, e.clientY)
+    if (!pt) return
+    canvas.setPointerCapture(e.pointerId)
+
+    if (pt.x > pt.plotW) {
+      mouseRef.current.isScalingPrice = true
+      mouseRef.current.panStartY = e.clientY
+      mouseRef.current.scaleStartMin = viewRef.current.priceMin
+      mouseRef.current.scaleStartMax = viewRef.current.priceMax
+      viewRef.current.autoScale = false
+      setAutoScaleUi(false)
+      setCursorStyle('cursor-ns-resize')
+      return
+    }
+
+    if (pt.y > pt.mainPlotH) {
+      mouseRef.current.isPanning = true
+      mouseRef.current.panStartX = e.clientX
+      mouseRef.current.panStartY = e.clientY
+      mouseRef.current.panStartIdx = viewRef.current.startIdx
+      mouseRef.current.panEndIdx = viewRef.current.endIdx
+      mouseRef.current.panStartMin = viewRef.current.priceMin
+      mouseRef.current.panStartMax = viewRef.current.priceMax
+      setCursorStyle('cursor-ew-resize')
+      return
+    }
+
+    if (isDrawingMode) {
+      if (activeTool === 'horizontal_line') {
+        const id = addDrawing({
+          symbol,
+          tool: 'horizontal_line',
+          p1: { time: pt.time, price: pt.price },
+          p2: { time: pt.time, price: pt.price },
+          color: activeDrawingColor,
+          lineWidth: activeLineWidth,
+        })
+        setSelectedDrawingId(id)
+        setActiveTool('crosshair')
+        return
+      }
+      if (activeTool === 'long_position') {
+        const entry = pt.price
+        const target = entry * 1.025
+        const stop = entry * 0.9875
+        const dur = timeframe.includes('d') ? 86400 * 20 : 3600 * 18
+        const id = addDrawing({
+          symbol,
+          tool: 'long_position',
+          p1: { time: pt.time, price: entry },
+          p2: { time: pt.time + dur, price: target },
+          color: '#089981',
+          targetPrice: target,
+          stopPrice: stop,
+        })
+        setSelectedDrawingId(id)
+        setActiveTool('crosshair')
+        return
+      }
+      if (activeTool === 'short_position') {
+        const entry = pt.price
+        const target = entry * 0.975
+        const stop = entry * 1.0125
+        const dur = timeframe.includes('d') ? 86400 * 20 : 3600 * 18
+        const id = addDrawing({
+          symbol,
+          tool: 'short_position',
+          p1: { time: pt.time, price: entry },
+          p2: { time: pt.time + dur, price: target },
+          color: '#f23645',
+          targetPrice: target,
+          stopPrice: stop,
+        })
+        setSelectedDrawingId(id)
+        setActiveTool('crosshair')
+        return
+      }
+      isDrawingRef.current = true
+      setDraftDrawing({
+        symbol,
+        tool: activeTool,
+        p1: { time: pt.time, price: pt.price },
+        p2: { time: pt.time, price: pt.price },
+        color: activeDrawingColor,
+        lineWidth: activeLineWidth,
+      })
+      return
+    }
+
+    if (!drawingsHidden && !drawingsLocked) {
+      const hit = findDrawingHit(pt.x, pt.y)
+      if (hit) {
+        setSelectedDrawingId(hit.drawing.id)
+        mouseRef.current.dragDrawingId = hit.drawing.id
+        mouseRef.current.dragHandle = hit.part
+        mouseRef.current.dragStartPoint = { time: pt.time, price: pt.price }
+        mouseRef.current.dragOriginalP1 = { ...hit.drawing.p1 }
+        mouseRef.current.dragOriginalP2 = { ...hit.drawing.p2 }
+        mouseRef.current.dragOriginalTarget = hit.drawing.targetPrice ?? hit.drawing.p2.price
+        mouseRef.current.dragOriginalStop = hit.drawing.stopPrice ?? hit.drawing.p1.price
+
+        if (hit.part === 'target' || hit.part === 'stop') setCursorStyle('cursor-ns-resize')
+        else if (hit.part === 'width') setCursorStyle('cursor-ew-resize')
+        else if (hit.part === 'body') setCursorStyle('cursor-move')
+        else setCursorStyle('cursor-crosshair')
+
+        render()
+        return
+      }
+    }
+
+    // Free 2D Panning Start (Anywhere Horizontally & Vertically!)
+    setSelectedDrawingId(null)
+    mouseRef.current.isPanning = true
+    mouseRef.current.panStartX = e.clientX
+    mouseRef.current.panStartY = e.clientY
+    mouseRef.current.panStartIdx = viewRef.current.startIdx
+    mouseRef.current.panEndIdx = viewRef.current.endIdx
+    mouseRef.current.panStartMin = viewRef.current.priceMin
+    mouseRef.current.panStartMax = viewRef.current.priceMax
+    setCursorStyle('cursor-grabbing')
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const rect = canvas.getBoundingClientRect()
+    mouseRef.current.x = e.clientX - rect.left
+    mouseRef.current.y = e.clientY - rect.top
+
+    if (mouseRef.current.isScalingPrice) {
+      const dy = e.clientY - mouseRef.current.panStartY
+      const span = mouseRef.current.scaleStartMax - mouseRef.current.scaleStartMin
+      const mid = (mouseRef.current.scaleStartMax + mouseRef.current.scaleStartMin) / 2
+      const factor = Math.max(0.15, 1 + dy * 0.005)
+      viewRef.current.priceMin = mid - (span * factor) / 2
+      viewRef.current.priceMax = mid + (span * factor) / 2
+      render()
+      return
+    }
+
+    if (mouseRef.current.dragDrawingId && mouseRef.current.dragHandle) {
+      const pt = getChartPoint(e.clientX, e.clientY)
+      if (pt) {
+        const id = mouseRef.current.dragDrawingId
+        const handle = mouseRef.current.dragHandle
+        const origP1 = mouseRef.current.dragOriginalP1
+        const origP2 = mouseRef.current.dragOriginalP2
+        const origTarget = mouseRef.current.dragOriginalTarget
+        const origStop = mouseRef.current.dragOriginalStop
+        const start = mouseRef.current.dragStartPoint
+
+        if (handle === 'p1') {
+          updateDrawing(id, { p1: { time: pt.time, price: pt.price } })
+        } else if (handle === 'p2') {
+          updateDrawing(id, { p2: { time: pt.time, price: pt.price } })
+        } else if (handle === 'target') {
+          updateDrawing(id, { targetPrice: pt.price, p2: { time: origP2.time, price: pt.price } })
+        } else if (handle === 'stop') {
+          updateDrawing(id, { stopPrice: pt.price })
+        } else if (handle === 'entry') {
+          const dp = pt.price - origP1.price
+          updateDrawing(id, {
+            p1: { time: origP1.time, price: pt.price },
+            targetPrice: origTarget + dp,
+            stopPrice: origStop + dp,
+          })
+        } else if (handle === 'width') {
+          updateDrawing(id, { p2: { time: pt.time, price: origP2.price } })
+        } else if (handle === 'body') {
+          const dt = pt.time - start.time
+          const dp = pt.price - start.price
+          updateDrawing(id, {
+            p1: { time: origP1.time + dt, price: origP1.price + dp },
+            p2: { time: origP2.time + dt, price: origP2.price + dp },
+            targetPrice: origTarget + dp,
+            stopPrice: origStop + dp,
+          })
+        }
+      }
+      render()
+      return
+    }
+
+    // Free 2D Panning (Horizontal + Vertical)
+    if (mouseRef.current.isPanning) {
+      const plotW = rect.width - PRICE_AXIS_W
+      const mainPlotH = rect.height - TIME_AXIS_H
+      const barCount = mouseRef.current.panEndIdx - mouseRef.current.panStartIdx
+      const barsShift = ((e.clientX - mouseRef.current.panStartX) / plotW) * barCount
+      viewRef.current.startIdx = mouseRef.current.panStartIdx - barsShift
+      viewRef.current.endIdx = mouseRef.current.panEndIdx - barsShift
+
+      const dy = e.clientY - mouseRef.current.panStartY
+      if (Math.abs(dy) > 3) {
+        viewRef.current.autoScale = false
+        setAutoScaleUi(false)
+      }
+      if (!viewRef.current.autoScale) {
+        const priceSpan = mouseRef.current.panStartMax - mouseRef.current.panStartMin
+        const priceShift = (dy / Math.max(100, mainPlotH)) * priceSpan
+        viewRef.current.priceMin = mouseRef.current.panStartMin + priceShift
+        viewRef.current.priceMax = mouseRef.current.panStartMax + priceShift
+      }
+
+      render()
+      return
+    }
+
+    const pt = getChartPoint(e.clientX, e.clientY)
+    if (pt) {
+      setHoverCandle(pt.candle)
+      if (isDrawingRef.current && draftDrawing) {
+        setDraftDrawing({ ...draftDrawing, p2: { time: pt.time, price: pt.price } })
+      } else if (!isDrawingMode && !drawingsHidden) {
+        const hit = findDrawingHit(pt.x, pt.y)
+        if (hit) {
+          if (hit.part === 'target' || hit.part === 'stop') setCursorStyle('cursor-ns-resize')
+          else if (hit.part === 'width') setCursorStyle('cursor-ew-resize')
+          else if (hit.part === 'body') setCursorStyle('cursor-move')
+          else setCursorStyle('cursor-crosshair')
+        }
+        else if (pt.x > pt.plotW) setCursorStyle('cursor-ns-resize')
+        else setCursorStyle('cursor-grab')
+      }
+    }
+    render()
+  }
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current
+    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId)
+    }
+
+    mouseRef.current.isPanning = false
+    mouseRef.current.isScalingPrice = false
+    mouseRef.current.dragDrawingId = null
+    mouseRef.current.dragHandle = null
+
+    if (isDrawingRef.current && draftDrawing) {
+      isDrawingRef.current = false
+      const newId = addDrawing(draftDrawing)
+      setSelectedDrawingId(newId)
+      setDraftDrawing(null)
+      setActiveTool('crosshair')
+    }
+
+    setCursorStyle(isDrawingMode ? 'cursor-crosshair' : 'cursor-grab')
+    render()
+  }
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    const { startIdx, endIdx } = viewRef.current
+    const span = endIdx - startIdx
+    const zoomFactor = e.deltaY > 0 ? 1.12 : 0.88
+    const newSpan = Math.max(15, Math.min(800, span * zoomFactor))
+    viewRef.current.startIdx = endIdx - newSpan
+    viewRef.current.endIdx = endIdx + (newSpan - span) * 0.1
+    render()
+  }
+
+  const handleDoubleClick = () => {
+    viewRef.current.autoScale = true
+    setAutoScaleUi(true)
+    const len = klinesRef.current.length
+    if (len > 0) {
+      viewRef.current.startIdx = Math.max(0, len - 130)
+      viewRef.current.endIdx = len + 8
+    }
+    render()
+  }
+
+  const handleQuickTrade = (side: 'BUY' | 'SELL') => {
+    toast.success(`Paper Order: ${side} ${orderQty} ${symbol.replace('USDT', '')} @ $${currentPrice.toLocaleString()}`)
+  }
+
+  const handleRangePreset = (days: number) => {
+    const data = klinesRef.current
+    if (data.length === 0) return
+    viewRef.current.autoScale = true
+    setAutoScaleUi(true)
+    const count = Math.min(data.length, Math.max(20, Math.floor(days * 24)))
+    viewRef.current.startIdx = Math.max(0, data.length - count)
+    viewRef.current.endIdx = data.length + 8
+    render()
+  }
+
+  const activeCandle = hoverCandle || (klinesRef.current.length > 0 ? klinesRef.current[klinesRef.current.length - 1] : null)
+  const isUpCandle = activeCandle ? activeCandle.close >= activeCandle.open : changePercent >= 0
+  const baseName = symbol.replace('USDT', '')
+  const marketAsset = GLOBAL_MARKETS[symbol.toUpperCase()]
+  const titleText = marketAsset ? marketAsset.name : `${baseName} / TetherUS`
+  const exchangeText = marketAsset ? marketAsset.exchange : 'Binance'
+  const priceDec = marketAsset ? marketAsset.priceDecimals : 2
+
+  return (
+    <div ref={containerRef} className="group relative w-full h-full bg-white overflow-hidden select-none">
+      <canvas
+        ref={canvasRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onWheel={handleWheel}
+        onDoubleClick={handleDoubleClick}
+        className={`w-full ${compact ? 'h-full' : 'h-[calc(100%-28px)]'} block ${cursorStyle}`}
+      />
+
+      {/* ── Top-Left Exact TradingView Legend & Order Boxes ── */}
+      {!compact && (
+        <div className="absolute top-2.5 left-3 z-10 flex flex-col gap-1.5 pointer-events-none">
+          {/* Row 1: Symbol Name + Status + OHLC */}
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#131722]">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <SymbolIcon symbol={symbol} size={18} />
+              <span>{titleText}</span>
+              <span className="text-[#787b86]">·</span>
+              <span>{timeframe.toUpperCase()}</span>
+              <span className="text-[#787b86]">·</span>
+              <span>{exchangeText}</span>
+            </div>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#e6f7f1] text-[#089981] text-[10px] font-semibold">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#089981]" />
+              Open
+            </span>
+            {activeCandle && (
+              <div className="flex items-center gap-2 text-xs tabular-nums ml-1">
+                <span><span className="text-[#787b86]">O</span><span className={isUpCandle ? 'text-[#089981]' : 'text-[#f23645]'}>{activeCandle.open.toFixed(priceDec)}</span></span>
+                <span><span className="text-[#787b86]">H</span><span className={isUpCandle ? 'text-[#089981]' : 'text-[#f23645]'}>{activeCandle.high.toFixed(priceDec)}</span></span>
+                <span><span className="text-[#787b86]">L</span><span className={isUpCandle ? 'text-[#089981]' : 'text-[#f23645]'}>{activeCandle.low.toFixed(priceDec)}</span></span>
+                <span><span className="text-[#787b86]">C</span><span className={isUpCandle ? 'text-[#089981]' : 'text-[#f23645]'}>{activeCandle.close.toFixed(priceDec)}</span></span>
+                <span className={changePercent >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}>
+                  {change >= 0 ? '+' : ''}{change.toFixed(priceDec)} ({changePercent >= 0 ? '+' : ''}{changePercent.toFixed(2)}%)
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Row 2: Instant SELL / Qty / BUY Boxes (Exact TradingView style) */}
+          <div className="flex items-center gap-1.5 pointer-events-auto">
+            <button
+              onClick={() => handleQuickTrade('SELL')}
+              className="flex flex-col items-center justify-center px-3 py-0.5 rounded border border-[#f23645]/60 bg-white hover:bg-[#fff5f5] transition-colors shadow-sm"
+            >
+              <span className="text-[11px] font-semibold text-[#f23645] tabular-nums">
+                {(currentPrice ? currentPrice - 0.01 : ohlc.close).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-[9px] font-bold text-[#f23645] leading-none">SELL</span>
+            </button>
+
+            <input
+              type="text"
+              value={orderQty}
+              onChange={(e) => setOrderQty(e.target.value)}
+              className="w-10 text-center text-[11px] text-[#131722] bg-white border border-transparent hover:border-[#e0e3eb] focus:border-[#2962ff] rounded py-1 outline-none tabular-nums"
+            />
+
+            <button
+              onClick={() => handleQuickTrade('BUY')}
+              className="flex flex-col items-center justify-center px-3 py-0.5 rounded border border-[#2962ff]/60 bg-white hover:bg-[#f0f6ff] transition-colors shadow-sm"
+            >
+              <span className="text-[11px] font-semibold text-[#2962ff] tabular-nums">
+                {(currentPrice ? currentPrice + 0.01 : ohlc.close).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <span className="text-[9px] font-bold text-[#2962ff] leading-none">BUY</span>
+            </button>
+          </div>
+
+          {/* Row 3: Vol · BTC + Active Indicators */}
+          <div className="text-xs text-[#131722] flex items-center gap-1.5">
+            <span>Vol · {baseName}</span>
+            <span className="text-[#2962ff] font-medium tabular-nums">
+              {fmtVol(activeCandle ? activeCandle.volume : volume)}
+            </span>
+          </div>
+
+          {activeIndicators.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+              {activeIndicators.map((ind) => (
+                <span
+                  key={ind.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/90 border border-[#e0e3eb] text-[11px] text-[#131722] shadow-sm"
+                >
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: ind.color }} />
+                  <span className="font-medium">{ind.type}({Object.values(ind.params).join(',')})</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Bottom-Left Logo: Enlarged & Raised slightly ── */}
+      {!compact && (
+        <div className="absolute bottom-14 left-5 z-10 select-none pointer-events-none flex items-baseline drop-shadow-sm opacity-90 transition-all">
+          <span className="text-[24px] sm:text-[27px] font-black tracking-tight text-[#131722] font-['Trebuchet_MS',-apple-system,BlinkMacSystemFont,sans-serif]">
+            ChartFlow
+          </span>
+          <span className="ml-1.5 text-[26px] sm:text-[29px] font-black italic tracking-wider text-[#ff3b5c] font-serif">
+            Pro
+          </span>
+        </div>
+      )}
+
+      {/* ── Floating Selected Drawing Toolbar (White TradingView Style) ── */}
+      {selectedDrawing && (
+        <div className="absolute top-3 right-24 z-30 flex items-center bg-white border border-[#e0e3eb] rounded-lg shadow-lg px-2.5 py-1.5 gap-2">
+          <span className="text-[11px] font-medium text-[#787b86] capitalize border-r border-[#e0e3eb] pr-2">
+            {selectedDrawing.tool.replace(/_/g, ' ')}
+          </span>
+          <div className="flex items-center gap-1.5 border-r border-[#e0e3eb] pr-2">
+            {COLOR_PALETTE.map((c) => (
+              <button
+                key={c}
+                onClick={() => updateDrawing(selectedDrawing.id, { color: c })}
+                style={{ backgroundColor: c }}
+                className={`w-4 h-4 rounded-full transition-transform hover:scale-125 ${selectedDrawing.color === c ? 'ring-2 ring-[#2962ff] ring-offset-1' : ''
+                  }`}
+              />
+            ))}
+          </div>
+          <button
+            onClick={() => duplicateDrawing(selectedDrawing.id)}
+            title="Duplicate"
+            className="p-1 rounded hover:bg-[#f0f3fa] text-[#131722]"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              removeDrawing(selectedDrawing.id)
+              setSelectedDrawingId(null)
+            }}
+            title="Delete (Del)"
+            className="p-1 rounded hover:bg-[#fff0f1] text-[#f23645]"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setSelectedDrawingId(null)}
+            className="p-1 rounded hover:bg-[#f0f3fa] text-[#787b86]"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* ── Drawing Mode Hint ── */}
+      {isDrawingMode && (
+        <div className="absolute bottom-10 left-3 z-20 px-3 py-1.5 rounded-md bg-[#2962ff] text-white text-xs font-medium shadow-md flex items-center gap-2">
+          <span>Drawing: {activeTool.replace(/_/g, ' ')}</span>
+          <button onClick={() => setActiveTool('crosshair')} className="bg-black/20 px-1.5 py-0.5 rounded text-[10px]">
+            Esc
+          </button>
+        </div>
+      )}
+
+      {/* Floating Hover Zoom / Reset Controls (TradingView style) */}
+      {!compact && (
+        <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 bg-white/95 backdrop-blur-md border border-[#e0e3eb] rounded-lg shadow-md px-1.5 py-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+          <button
+            onClick={() => {
+              const { startIdx, endIdx } = viewRef.current
+              const span = endIdx - startIdx
+              const newSpan = Math.min(800, span * 1.2)
+              viewRef.current.startIdx = endIdx - newSpan
+              render()
+            }}
+            title="Zoom Out"
+            className="p-1.5 rounded hover:bg-[#f0f3fa] text-[#131722] transition-colors"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              const { startIdx, endIdx } = viewRef.current
+              const span = endIdx - startIdx
+              const newSpan = Math.max(15, span * 0.8)
+              viewRef.current.startIdx = endIdx - newSpan
+              render()
+            }}
+            title="Zoom In"
+            className="p-1.5 rounded hover:bg-[#f0f3fa] text-[#131722] transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={handleDoubleClick}
+            title="Reset Chart View"
+            className="p-1.5 rounded hover:bg-[#f0f3fa] text-[#131722] transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* ── TradingView Bottom Time Range Bar (1D 5D 1M 3M 6M YTD 1Y 5Y All | UTC | % log auto) ── */}
+      {!compact && (
+        <div className="absolute bottom-0 left-0 right-0 h-[28px] bg-white border-t border-[#e0e3eb] flex items-center justify-between px-3 text-[12px] text-[#131722] z-10">
+          <div className="flex items-center gap-1">
+            {[
+              { label: '1D', days: 1 },
+              { label: '5D', days: 5 },
+              { label: '1M', days: 30 },
+              { label: '3M', days: 90 },
+              { label: '6M', days: 180 },
+              { label: 'YTD', days: 220 },
+              { label: '1Y', days: 365 },
+              { label: '5Y', days: 1825 },
+              { label: 'All', days: 9999 },
+            ].map((p) => (
+              <button
+                key={p.label}
+                onClick={() => handleRangePreset(p.days)}
+                className="px-2 py-0.5 rounded hover:bg-[#f0f3fa] text-[#131722] font-medium transition-colors"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-3 text-[11px] text-[#131722]">
+            <span className="tabular-nums">{utcTime} UTC</span>
+            <span className="text-[#e0e3eb]">|</span>
+            <button onClick={handleDoubleClick} className="hover:text-[#2962ff]">%</button>
+            <button onClick={handleDoubleClick} className="hover:text-[#2962ff]">log</button>
+            <button
+              onClick={handleDoubleClick}
+              className={`font-semibold ${autoScaleUi ? 'text-[#2962ff]' : 'text-[#131722]'}`}
+            >
+              auto
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

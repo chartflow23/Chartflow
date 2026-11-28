@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+:root {
+  --tv-bg: #0b0e14;
+  --tv-panel: #131722;
+  --tv-surface: #1e222d;
+  --tv-border: #242936;
+  --tv-border-light: #363a45;
+  --tv-text: #d1d4dc;
+  --tv-text-muted: #787b86;
+  --tv-green: #089981;
+  --tv-red: #f23645;
+  --tv-blue: #2962ff;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+html, body {
+  min-height: 100%;
+  width: 100%;
+  background-color: var(--tv-bg);
+  color: var(--tv-text);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2a2e39;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #434651;
+}
+
+.tv-divider-v {
+  width: 1px;
+  height: 18px;
+  background-color: #242936;
+  margin: 0 4px;
+}
+
+.tv-divider-h {
+  height: 1px;
+  width: 100%;
+  background-color: #242936;
+}
+
+/* Subtle architectural grid background for portal sections */
+.bg-grid-pattern {
+  background-image: 
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 48px 48px;
+}

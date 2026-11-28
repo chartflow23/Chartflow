@@ -1,0 +1,370 @@
+import { create } from 'zustand'
+import { subscribeWithSelector, persist } from 'zustand/middleware'
+import type { KlineData } from '@/lib/websocket/binance'
+
+export type Timeframe = '1m' | '3m' | '5m' | '15m' | '30m' | '1h' | '2h' | '4h' | '6h' | '12h' | '1d' | '3d' | '1w' | '1M'
+
+export type DrawingTool =
+  | 'cursor' | 'crosshair'
+  | 'trend_line' | 'ray' | 'extended_line' | 'info_line'
+  | 'horizontal_line' | 'vertical_line' | 'cross_line'
+  | 'parallel_channel'
+  | 'rectangle' | 'ellipse' | 'triangle'
+  | 'fibonacci_retracement' | 'fibonacci_extension'
+  | 'pitchfork' | 'gann_fan'
+  | 'long_position' | 'short_position'
+  | 'text' | 'arrow' | 'callout'
+  | 'measure' | 'price_range' | 'date_range'
+
+export type ChartType = 'candlestick' | 'hollow' | 'heikin_ashi' | 'bar' | 'line' | 'area'
+
+export type LayoutMode = '1x1' | '2x1' | '2x2'
+
+export type ActiveIndicator = {
+  id: string
+  type: string
+  params: Record<string, number>
+  visible: boolean
+  color: string
+}
+
+export type ChartDrawing = {
+  id: string
+  symbol: string
+  tool: DrawingTool
+  p1: { time: number; price: number }
+  p2: { time: number; price: number }
+  color: string
+  lineWidth?: number
+  lineStyle?: 'solid' | 'dashed' | 'dotted'
+  text?: string
+  stopPrice?: number
+  targetPrice?: number
+}
+
+export type BacktestTrade = {
+  id: number
+  type: 'LONG' | 'SHORT'
+  entryTime: number
+  entryPrice: number
+  exitTime: number
+  exitPrice: number
+  pnlPercent: number
+  reason: string
+}
+
+export type BacktestResult = {
+  strategyName: string
+  netProfitPercent: number
+  winRate: number
+  profitFactor: number
+  maxDrawdownPercent: number
+  totalTrades: number
+  trades: BacktestTrade[]
+}
+
+export type SavedStrategy = {
+  id: string
+  name: string
+  description: string
+  code: string
+  updatedAt: string
+  lastResult?: {
+    symbol: string
+    netProfitPercent: number
+    winRate: number
+  }
+}
+
+type ChartState = {
+  symbol: string
+  exchange: string
+  timeframe: Timeframe
+  chartType: ChartType
+  layoutMode: LayoutMode
+
+  currentPrice: number
+  prevClose: number
+  ohlc: { open: number; high: number; low: number; close: number }
+  volume: number
+  change: number
+  changePercent: number
+  high24h: number
+  low24h: number
+  volume24h: number
+  klines: KlineData[]
+
+  isConnected: boolean
+  isLoading: boolean
+  activeTool: DrawingTool
+  activeDrawingColor: string
+  activeLineWidth: number
+  isMagnet: boolean
+  drawingsLocked: boolean
+  drawingsHidden: boolean
+  activeIndicators: ActiveIndicator[]
+  drawings: ChartDrawing[]
+  selectedDrawingId: string | null
+  backtestResult: BacktestResult | null
+  savedStrategies: SavedStrategy[]
+
+  setSymbol: (symbol: string) => void
+  setTimeframe: (tf: Timeframe) => void
+  setChartType: (type: ChartType) => void
+  setLayoutMode: (mode: LayoutMode) => void
+  setCurrentPrice: (price: number) => void
+  setPrevClose: (price: number) => void
+  setOHLC: (o: number, h: number, l: number, c: number) => void
+  setVolume: (vol: number) => void
+  set24hStats: (high: number, low: number, vol: number, change: number, pct: number) => void
+  setKlines: (klines: KlineData[]) => void
+  setConnected: (connected: boolean) => void
+  setLoading: (loading: boolean) => void
+  setActiveTool: (tool: DrawingTool) => void
+  setActiveDrawingColor: (color: string) => void
+  setActiveLineWidth: (width: number) => void
+  toggleMagnet: () => void
+  toggleDrawingsLocked: () => void
+  toggleDrawingsHidden: () => void
+
+  addIndicator: (indicator: Omit<ActiveIndicator, 'id'>) => void
+  removeIndicator: (id: string) => void
+  toggleIndicator: (id: string) => void
+  updateIndicatorParams: (id: string, params: Record<string, number>) => void
+
+  addDrawing: (drawing: Omit<ChartDrawing, 'id'>) => string
+  updateDrawing: (id: string, updates: Partial<ChartDrawing>) => void
+  removeDrawing: (id: string) => void
+  duplicateDrawing: (id: string) => void
+  setSelectedDrawingId: (id: string | null) => void
+  undoDrawing: (symbol: string) => void
+  clearDrawings: (symbol: string) => void
+
+  setBacktestResult: (result: BacktestResult | null) => void
+  saveStrategy: (strategy: Omit<SavedStrategy, 'id' | 'updatedAt'>) => void
+  deleteStrategy: (id: string) => void
+}
+
+const DEFAULT_STRATEGIES: SavedStrategy[] = [
+  {
+    id: 'strat_ema_cross',
+    name: 'EMA 9/21 Momentum Cross',
+    description: 'Trend-following crossover with RSI confirmation filter',
+    code: `// Strategy: EMA 9/21 Momentum Cross
+const fastPeriod = 9;
+const slowPeriod = 21;
+const rsiFilter = 50;
+// Long when EMA(9) crosses above EMA(21) and RSI > 50
+// Exit when EMA(9) crosses below EMA(21)`,
+    updatedAt: '2026-11-26',
+  },
+  {
+    id: 'strat_rsi_reversion',
+    name: 'RSI Oversold Mean Reversion',
+    description: 'Buys deep oversold RSI < 30 and takes profit at RSI > 65',
+    code: `// Strategy: RSI Mean Reversion
+const rsiPeriod = 14;
+const oversold = 30;
+const overbought = 65;
+// Long when RSI crosses above 30
+// Exit when RSI >= 65`,
+    updatedAt: '2026-11-26',
+  },
+  {
+    id: 'strat_bb_squeeze',
+    name: 'Bollinger Band Breakout',
+    description: 'Captures volatility expansion above upper/lower Bollinger Bands',
+    code: `// Strategy: Bollinger Breakout
+const bbPeriod = 20;
+const stdDev = 2;
+// Long on close > upper band
+// Exit on close < middle band`,
+    updatedAt: '2026-11-26',
+  },
+]
+
+export const useChartStore = create<ChartState>()(
+  subscribeWithSelector(
+    persist(
+      (set) => ({
+        symbol: 'BTCUSDT',
+        exchange: 'BINANCE',
+        timeframe: '1h',
+        chartType: 'candlestick',
+        layoutMode: '1x1',
+
+        currentPrice: 0,
+        prevClose: 0,
+        ohlc: { open: 0, high: 0, low: 0, close: 0 },
+        volume: 0,
+        change: 0,
+        changePercent: 0,
+        high24h: 0,
+        low24h: 0,
+        volume24h: 0,
+        klines: [],
+
+        isConnected: false,
+        isLoading: true,
+        activeTool: 'crosshair',
+        activeDrawingColor: '#2962ff',
+        activeLineWidth: 2,
+        isMagnet: false,
+        drawingsLocked: false,
+        drawingsHidden: false,
+        activeIndicators: [
+          { id: 'default_ema_20', type: 'EMA', params: { period: 20 }, visible: true, color: '#2962ff' },
+          { id: 'default_ema_50', type: 'EMA', params: { period: 50 }, visible: true, color: '#f0883e' },
+        ],
+        drawings: [],
+        selectedDrawingId: null,
+        backtestResult: null,
+        savedStrategies: DEFAULT_STRATEGIES,
+
+        setSymbol: (symbol) => set({ symbol }),
+        setTimeframe: (timeframe) => set({ timeframe, isLoading: true }),
+        setChartType: (chartType) => set({ chartType }),
+        setLayoutMode: (layoutMode) => set({ layoutMode }),
+
+        setCurrentPrice: (currentPrice) =>
+          set((state) => ({
+            currentPrice,
+            change: state.prevClose ? currentPrice - state.prevClose : state.change,
+            changePercent: state.prevClose
+              ? ((currentPrice - state.prevClose) / state.prevClose) * 100
+              : state.changePercent,
+          })),
+
+        setPrevClose: (prevClose) => set({ prevClose }),
+        setOHLC: (open, high, low, close) => set({ ohlc: { open, high, low, close } }),
+        setVolume: (volume) => set({ volume }),
+        set24hStats: (high24h, low24h, volume24h, change, changePercent) =>
+          set({ high24h, low24h, volume24h, change, changePercent }),
+        setKlines: (klines) => set({ klines }),
+
+        setConnected: (isConnected) => set({ isConnected }),
+        setLoading: (isLoading) => set({ isLoading }),
+        setActiveTool: (activeTool) => set({ activeTool }),
+        setActiveDrawingColor: (activeDrawingColor) => set({ activeDrawingColor }),
+        setActiveLineWidth: (activeLineWidth) => set({ activeLineWidth }),
+        toggleMagnet: () => set((s) => ({ isMagnet: !s.isMagnet })),
+        toggleDrawingsLocked: () => set((s) => ({ drawingsLocked: !s.drawingsLocked })),
+        toggleDrawingsHidden: () => set((s) => ({ drawingsHidden: !s.drawingsHidden })),
+
+        addIndicator: (indicator) =>
+          set((state) => ({
+            activeIndicators: [
+              ...state.activeIndicators,
+              { ...indicator, id: `${indicator.type}_${Date.now()}` },
+            ],
+          })),
+
+        removeIndicator: (id) =>
+          set((state) => ({
+            activeIndicators: state.activeIndicators.filter((i) => i.id !== id),
+          })),
+
+        toggleIndicator: (id) =>
+          set((state) => ({
+            activeIndicators: state.activeIndicators.map((i) =>
+              i.id === id ? { ...i, visible: !i.visible } : i
+            ),
+          })),
+
+        updateIndicatorParams: (id, params) =>
+          set((state) => ({
+            activeIndicators: state.activeIndicators.map((i) =>
+              i.id === id ? { ...i, params: { ...i.params, ...params } } : i
+            ),
+          })),
+
+        addDrawing: (drawing) => {
+          const newId = `draw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+          set((state) => ({
+            drawings: [...state.drawings, { ...drawing, id: newId }],
+            selectedDrawingId: newId,
+          }))
+          return newId
+        },
+
+        updateDrawing: (id, updates) =>
+          set((state) => ({
+            drawings: state.drawings.map((d) => (d.id === id ? { ...d, ...updates } : d)),
+          })),
+
+        removeDrawing: (id) =>
+          set((state) => ({
+            drawings: state.drawings.filter((d) => d.id !== id),
+            selectedDrawingId: state.selectedDrawingId === id ? null : state.selectedDrawingId,
+          })),
+
+        duplicateDrawing: (id) =>
+          set((state) => {
+            const target = state.drawings.find((d) => d.id === id)
+            if (!target) return state
+            const newId = `draw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+            const priceOffset = (target.p2.price - target.p1.price) * 0.1 || target.p1.price * 0.005
+            const clone = {
+              ...target,
+              id: newId,
+              p1: { ...target.p1, price: target.p1.price + priceOffset },
+              p2: { ...target.p2, price: target.p2.price + priceOffset },
+            }
+            return {
+              drawings: [...state.drawings, clone],
+              selectedDrawingId: newId,
+            }
+          }),
+
+        setSelectedDrawingId: (selectedDrawingId) => set({ selectedDrawingId }),
+
+        undoDrawing: (symbol) =>
+          set((state) => {
+            const idx = [...state.drawings].reverse().findIndex((d) => d.symbol === symbol)
+            if (idx === -1) return state
+            const targetIdx = state.drawings.length - 1 - idx
+            const removed = state.drawings[targetIdx]
+            return {
+              drawings: state.drawings.filter((_, i) => i !== targetIdx),
+              selectedDrawingId: state.selectedDrawingId === removed.id ? null : state.selectedDrawingId,
+            }
+          }),
+
+        clearDrawings: (symbol) =>
+          set((state) => ({
+            drawings: state.drawings.filter((d) => d.symbol !== symbol),
+            selectedDrawingId: null,
+          })),
+
+        setBacktestResult: (backtestResult) => set({ backtestResult }),
+
+        saveStrategy: (strategy) =>
+          set((state) => ({
+            savedStrategies: [
+              {
+                ...strategy,
+                id: `strat_${Date.now()}`,
+                updatedAt: new Date().toISOString().slice(0, 10),
+              },
+              ...state.savedStrategies,
+            ],
+          })),
+
+        deleteStrategy: (id) =>
+          set((state) => ({
+            savedStrategies: state.savedStrategies.filter((s) => s.id !== id),
+          })),
+      }),
+      {
+        name: 'chartflow-pro-storage',
+        partialize: (state) => ({
+          drawings: state.drawings,
+          activeIndicators: state.activeIndicators,
+          savedStrategies: state.savedStrategies,
+          timeframe: state.timeframe,
+          chartType: state.chartType,
+        }),
+      }
+    )
+  )
+)

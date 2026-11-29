@@ -248,22 +248,36 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         : FIBONACCI_LEVELS
 
   /**
-   * Fib retracement anchors are normalised: p1 is always the swing LOW (0%)
-   * and p2 the swing HIGH (100%). The exact clicked price + time values are
-   * kept; only their stored order is swapped when drawn top-to-bottom.
+   * Fib levels follow the direction of the two clicked anchors, like TradingView.
+   * p1 is 0%, p2 is 100%, so 161.8% extends ABOVE the range when drawn low→high
+   * and BELOW the range when drawn high→low. Exact clicked values are preserved.
    */
   const fibAnchors = (d: ChartDrawing) => {
     const ascending = d.p1.price <= d.p2.price
     const low = ascending ? d.p1 : d.p2
     const high = ascending ? d.p2 : d.p1
-    return { low, high, range: high.price - low.price }
+    return {
+      start: d.p1,
+      end: d.p2,
+      low,
+      high,
+      range: high.price - low.price,
+      dir: d.p2.price >= d.p1.price ? 1 : -1,
+    }
   }
-  const fibPriceAt = (d: ChartDrawing, ratio: number) => {
-    const { low, range } = fibAnchors(d)
-    return low.price + range * ratio
+  const fibPriceAt = (d: ChartDrawing, ratio: number) =>
+    d.p1.price + (d.p2.price - d.p1.price) * ratio
+
+  /** p1/p2 define the swing; p3 only chooses the extension direction. */
+  const trendFibProjection = (d: ChartDrawing) => {
+    const { range } = fibAnchors(d)
+    const directionPrice = d.p3?.price ?? d.p2.price
+    return {
+      base: d.p2.price,
+      dir: directionPrice < d.p2.price ? -1 : 1,
+      range,
+    }
   }
-  const orderedAnchors = (p1: { time: number; price: number }, p2: { time: number; price: number }) =>
-    p1.price <= p2.price ? { p1, p2 } : { p1: p2, p2: p1 }
 
   const addFibLevel = (raw: string) => {
     if (!selectedDrawing) return
@@ -399,13 +413,14 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
       for (const d of drawings) {
         if (d.symbol !== symbol) continue
         const trend = d.tool === 'trend_based_fib_extension'
-        if (d.tool !== 'fibonacci_extension' && !trend) continue
-        const { low, high, range } = fibAnchors(d)
-        const base = trend ? (d.p3?.price ?? high.price) : low.price
-        const dir = trend && d.p3 && d.p3.price < low.price ? -1 : 1
+        const isFib = d.tool === 'fibonacci_retracement' || d.tool === 'fibonacci_extension' || trend
+        if (!isFib) continue
+        const projection = trend ? trendFibProjection(d) : null
         for (const lvl of fibLevelsOf(d)) {
-          if (lvl > 2.7) continue
-          const p = trend ? base + dir * range * lvl : fibPriceAt(d, lvl)
+          if (lvl < -0.7 || lvl > 2.7) continue
+          const p = projection
+            ? projection.base + projection.dir * projection.range * lvl
+            : fibPriceAt(d, lvl)
           if (p < min) min = p
           if (p > max) max = p
         }
@@ -939,16 +954,15 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           ctx.lineTo(x2 - 12 * Math.cos(angle + Math.PI / 6), y2 - 12 * Math.sin(angle + Math.PI / 6))
           ctx.closePath(); ctx.fillStyle = drawColor; ctx.fill()
         } else if (d.tool === 'fibonacci_retracement' || d.tool === 'fibonacci_extension') {
-          // Exact TradingView formula (price space, never screen pixels):
-          //   Range = High - Low
-          //   Level Price = Low + Range × Ratio
-          // p1 is the swing LOW (0%) and p2 the swing HIGH (100%).
+          // Price-space formula, never screen pixels:
+          //   Level Price = p1 + (p2 - p1) × Ratio
+          // Signed range keeps 161.8% above the swing when drawn low→high and
+          // below the swing when drawn high→low (TradingView direction).
           const levels = fibLevelsOf(d)
-          const { low, high, range } = fibAnchors(d)
-          const lx = Math.min(idxToX(timeToIdx(low.time)), idxToX(timeToIdx(high.time)))
+          const lx = Math.min(x1, x2)
           const rows = [...levels]
             .map((lvl, idx) => {
-              const price = low.price + range * lvl
+              const price = fibPriceAt(d, lvl)
               return {
                 lvl,
                 price,
@@ -975,13 +989,13 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
             ctx.setLineDash([])
           })
 
-          // Blue circular anchor handles at the exact clicked low / high.
+          // Blue circular anchor handles at the exact clicked points.
           ctx.fillStyle = '#ffffff'
           ctx.strokeStyle = '#2962ff'
           ctx.lineWidth = 1.5
           ;[
-            [idxToX(timeToIdx(low.time)), priceToY(low.price)],
-            [idxToX(timeToIdx(high.time)), priceToY(high.price)],
+            [x1, y1],
+            [x2, y2],
           ].forEach(([hx, hy]) => {
             ctx.beginPath(); ctx.arc(hx, hy, isSelected ? 5 : 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
           })
@@ -1029,13 +1043,12 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           const slope = (y2 - y1) / denom
 
           if (d.tool === 'trend_based_fib_extension') {
-            // p1/p2 = swing range (normalised low → high), p3 = direction.
-            const { low, high, range } = fibAnchors(d)
-            const anchor = d.p3 ? d.p3.price : high.price
-            const dir = d.p3 && d.p3.price < low.price ? -1 : 1
+            // p1/p2 = swing range, p3 = direction. Projection starts at p2,
+            // so a downward third anchor extends below the swing low.
+            const { base, dir, range } = trendFibProjection(d)
             const rows = TREND_FIB_LEVELS.map((r, i) => ({
               r,
-              y: priceToY(anchor + dir * range * r),
+              y: priceToY(base + dir * range * r),
               color: colorOf(r, i),
             })).sort((a, b) => a.y - b.y)
             for (let i = 0; i < rows.length - 1; i++) {
@@ -1434,10 +1447,11 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         if (d.fibShowLabels === false) continue
         const trend = d.tool === 'trend_based_fib_extension'
         const levels = trend ? TREND_FIB_LEVELS : fibLevelsOf(d)
-        const { low, high, range } = fibAnchors(d)
-        const base = trend ? (d.p3?.price ?? high.price) : low.price
-        const dir = trend && d.p3 && d.p3.price < low.price ? -1 : 1
-        const priceOf = (lvl: number) => (trend ? base + dir * range * lvl : fibPriceAt(d, lvl))
+        const projection = trend ? trendFibProjection(d) : null
+        const priceOf = (lvl: number) =>
+          projection
+            ? projection.base + projection.dir * projection.range * lvl
+            : fibPriceAt(d, lvl)
         const format = d.fibLabelFormat || 'both'
         levels
           .map((lvl, idx) => ({
@@ -1977,14 +1991,11 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         const anchors = [...draftAnchorsRef.current, anchor]
         draftAnchorsRef.current = anchors
         if (anchors.length >= required) {
-          const ordered = isFibTool(activeTool)
-            ? orderedAnchors(anchors[0], anchors[1])
-            : { p1: anchors[0], p2: anchors[1] }
           const id = addDrawing({
             symbol,
             tool: activeTool,
-            p1: ordered.p1,
-            p2: ordered.p2,
+            p1: anchors[0],
+            p2: anchors[1],
             ...(required >= 3 && anchors[2] ? { p3: anchors[2] } : {}),
             color: activeDrawingColor,
             lineWidth: activeLineWidth,
@@ -2177,22 +2188,10 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
       canvas.releasePointerCapture(e.pointerId)
     }
 
-    const finishedDragId = mouseRef.current.dragDrawingId
-    const finishedDragHandle = mouseRef.current.dragHandle
     mouseRef.current.isPanning = false
     mouseRef.current.isScalingPrice = false
     mouseRef.current.dragDrawingId = null
     mouseRef.current.dragHandle = null
-
-    // Keep 0% pinned to the low anchor even if an anchor is dragged across
-    // the other one. Exact clicked price/time values are never re-snapped.
-    if (finishedDragId && (finishedDragHandle === 'p1' || finishedDragHandle === 'p2')) {
-      const dragged = drawings.find((d) => d.id === finishedDragId)
-      if (dragged && isFibTool(dragged.tool) && !isThreeAnchorTool(dragged.tool)) {
-        const ordered = orderedAnchors(dragged.p1, dragged.p2)
-        if (ordered.p1 !== dragged.p1) updateDrawing(finishedDragId, ordered)
-      }
-    }
 
     // Click-placed tools are finalised on the next pointer-down, not on release.
     if (isDrawingRef.current && draftDrawing && !isClickTool(draftDrawing.tool)) {

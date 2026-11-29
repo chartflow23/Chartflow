@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useChartStore, type Timeframe, type ChartType, type LayoutMode } from '@/store/chartStore'
 import SymbolIcon from '@/components/chart/SymbolIcon'
+import ChartFlowLogo from '@/components/brand/ChartFlowLogo'
 import { useAuth } from '@/components/auth/auth-context'
 import UserMenu from '@/components/auth/UserMenu'
 import { saveChartLayout } from '@/lib/supabase/sync'
@@ -96,10 +97,7 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
           className="flex items-center justify-center w-8 h-8 rounded hover:bg-[#f0f3fa] text-[#131722] transition-colors"
           title="Home"
         >
-          <svg className="w-5 h-5 fill-current" viewBox="0 0 36 28">
-            <path d="M14 22H7V11H0V4h14v18zM28 22h-8l7.5-18h8L28 22z" />
-            <circle cx="20" cy="7.5" r="3.5" />
-          </svg>
+          <ChartFlowLogo className="w-5 h-5" />
         </Link>
 
         {/* Symbol Search */}

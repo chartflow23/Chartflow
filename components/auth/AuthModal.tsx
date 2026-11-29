@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { X, ShieldCheck, AlertTriangle } from 'lucide-react'
 import { useAuth } from './auth-context'
 import GoogleIcon from './GoogleIcon'
+import ChartFlowLogo from '@/components/brand/ChartFlowLogo'
 
 interface AuthModalProps {
   open: boolean
@@ -42,10 +43,7 @@ export default function AuthModal({ open, message, onClose }: AuthModalProps) {
 
         <div className="px-7 pt-7 pb-7">
           <div className="w-11 h-11 rounded-xl bg-[#131722] flex items-center justify-center mb-5">
-            <svg className="w-6 h-6 fill-white" viewBox="0 0 36 28">
-              <path d="M14 22H7V11H0V4h14v18zM28 22h-8l7.5-18h8L28 22z" />
-              <circle cx="20" cy="7.5" r="3.5" />
-            </svg>
+            <ChartFlowLogo className="w-6 h-6 text-white" />
           </div>
 
           <h2 className="text-[20px] font-bold text-[#131722] leading-tight">

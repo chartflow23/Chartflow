@@ -2,13 +2,20 @@
 // Live market feed.
 //
 // Crypto      -> Binance WebSocket (real-time, no API key).
+// Gold/Silver -> OANDA via our API route (real-time, needs OANDA_API_TOKEN).
 // Everything  -> REST polling of our own /api/market route.
 //
 // There is NO simulated price movement in this file. If an upstream
 // source is unavailable the last known value simply stops updating.
 // ============================================================
 
-import { BINANCE_INTERVALS, isCryptoSymbol } from '@/lib/market/config'
+import {
+  BINANCE_INTERVALS,
+  isCryptoSymbol,
+  isOandaSymbol,
+  UNKNOWN_SOURCE,
+  type MarketSourceMeta,
+} from '@/lib/market/config'
 import type { KlineData, TickerData, OrderBook } from './binance'
 
 type KlineCallback = (kline: KlineData) => void
@@ -25,7 +32,12 @@ const WS_HOSTS = [
 const REST_HOSTS = ['https://data-api.binance.vision/api/v3', 'https://api.binance.com/api/v3']
 
 const POLL_MS = 15_000
+const OANDA_POLL_MS = 4_000
 const WS_FALLBACK_MS = 8_000
+
+function pollIntervalFor(symbol: string): number {
+  return isOandaSymbol(symbol) ? OANDA_POLL_MS : POLL_MS
+}
 
 class BinanceWebSocket {
   private sockets: Map<string, WebSocket> = new Map()
@@ -94,6 +106,7 @@ class BinanceWebSocket {
         high24h: parseFloat(data.h),
         low24h: parseFloat(data.l),
         volume24h: parseFloat(data.v),
+        open24h: open,
       })
     })
 
@@ -210,7 +223,10 @@ class BinanceWebSocket {
     }
 
     void tick()
-    this.pollTimers.set(streamKey, setInterval(tick, POLL_MS))
+    // OANDA has no free public WebSocket, so we poll its REST candles every
+    // 4s — visually the same live experience as the Binance stream.
+    const symbol = streamKey.split(':')[2] ?? ''
+    this.pollTimers.set(streamKey, setInterval(tick, pollIntervalFor(symbol)))
   }
 
   // ── WebSocket plumbing ─────────────────────────────────────
@@ -321,15 +337,22 @@ async function fetchJson(url: string): Promise<any> {
 export async function fetchKlines(
   symbol: string,
   interval: string,
-  limit = 1000
+  limit = 1000,
+  onSource?: (meta: MarketSourceMeta) => void
 ): Promise<KlineData[]> {
   const upper = symbol.toUpperCase()
 
-  // Primary: our own API route (server-side Binance/Yahoo handling).
+  // Primary: our own API route (server-side Binance/OANDA/Yahoo handling).
   try {
     const json = await fetchJson(
       `/api/market/${upper}?interval=${encodeURIComponent(interval)}&limit=${limit}`
     )
+    onSource?.({
+      source: json.source ?? UNKNOWN_SOURCE.source,
+      live: Boolean(json.live),
+      delayed: Boolean(json.delayed),
+      closed: Boolean(json.marketClosed),
+    })
     if (Array.isArray(json.klines) && json.klines.length > 0) return json.klines
   } catch {}
 
@@ -379,6 +402,7 @@ export async function fetchTicker24h(symbol: string): Promise<TickerData> {
         high24h: parseFloat(d.highPrice),
         low24h: parseFloat(d.lowPrice),
         volume24h: parseFloat(d.volume),
+        open24h: parseFloat(d.openPrice),
       }
     } catch {}
   }

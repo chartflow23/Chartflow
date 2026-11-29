@@ -22,11 +22,18 @@ export default function StatsBar() {
     low24h,
     volume24h,
     ohlc,
+    dayOpen,
     isConnected,
+    dataSource,
   } = useChartStore()
 
   const isUp = changePercent >= 0
   const isCrypto = isCryptoSymbol(symbol)
+  const sourceKnown = dataSource.source !== 'unknown'
+  const live = sourceKnown ? dataSource.live : isCrypto
+  const sourceLabel = (
+    sourceKnown ? dataSource.source : isCrypto ? 'binance' : 'yahoo'
+  ).toUpperCase()
   const base = symbol.replace(/USDT|BUSD|BTC|ETH$/, '')
 
   const stats = [
@@ -48,7 +55,7 @@ export default function StatsBar() {
     { label: '24h High', value: fmt(high24h), color: '#089981' },
     { label: '24h Low', value: fmt(low24h), color: '#f23645' },
     { label: '24h Vol', value: fmt(volume24h) + ' ' + base, color: '#a1a1aa' },
-    { label: 'Open', value: fmt(ohlc.open), color: '#a1a1aa' },
+    { label: 'Day Open', value: fmt(dayOpen || ohlc.open), color: '#a1a1aa' },
   ]
 
   return (
@@ -61,17 +68,21 @@ export default function StatsBar() {
         <span className="text-zinc-500 font-mono font-semibold tracking-wider uppercase text-[10px]">{symbol}</span>
         <span
           title={
-            isCrypto
-              ? 'Real-time Binance WebSocket feed'
-              : 'Yahoo Finance feed — quotes may be delayed by the exchange'
+            dataSource.closed
+              ? 'Market closed — showing the last real price from the previous session'
+              : live
+              ? `Real-time ${sourceLabel} feed`
+              : `${sourceLabel} feed — quotes may be delayed by the exchange`
           }
           className={`px-1 py-0.5 rounded text-[9px] font-bold tracking-wider ${
-            isCrypto
+            dataSource.closed
+              ? 'bg-zinc-500/15 text-zinc-400'
+              : live
               ? 'bg-[#089981]/15 text-[#089981]'
               : 'bg-amber-500/10 text-amber-500'
           }`}
         >
-          {isCrypto ? 'LIVE' : 'DELAYED'}
+          {dataSource.closed ? 'CLOSED' : live ? 'LIVE' : 'DELAYED'}
         </span>
       </span>
 

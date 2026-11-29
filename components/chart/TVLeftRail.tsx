@@ -253,6 +253,21 @@ export default function TVLeftRail() {
           )
         })}
 
+        {/* Fibonacci Retracement — quick access */}
+        <button
+          onClick={() => selectTool('fibonacci_retracement')}
+          title="Fibonacci Retracement (F)"
+          className={clsx(
+            'w-10 h-10 rounded flex flex-col items-center justify-center gap-0.5 transition-colors',
+            activeTool === 'fibonacci_retracement'
+              ? 'text-[#2962ff] bg-[#e3effd] shadow-sm'
+              : 'text-[#131722] hover:bg-[#f0f3fa]'
+          )}
+        >
+          <Spline className="w-4 h-4 stroke-[1.8]" />
+          <span className="text-[8px] font-bold leading-none">FIB</span>
+        </button>
+
         <div className="w-6 h-[1px] bg-[#e0e3eb] my-1.5" />
 
         {/* Magnet */}

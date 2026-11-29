@@ -2,6 +2,7 @@
 // Shared market-data configuration.
 //
 // Crypto  -> Binance public market data (real-time, no API key).
+// Gold    -> OANDA v20 (real-time, requires OANDA_API_TOKEN).
 // Others  -> Yahoo Finance (delayed feed, no API key).
 //
 // This module is imported by both the server route and the
@@ -41,6 +42,62 @@ const CRYPTO_QUOTES = ['USDT', 'USDC', 'FDUSD', 'BUSD', 'TUSD', 'BTC', 'ETH', 'B
 export function isCryptoSymbol(symbol: string): boolean {
   const s = symbol.toUpperCase()
   return CRYPTO_QUOTES.some((quote) => s.length > quote.length && s.endsWith(quote))
+}
+
+// ── OANDA (real-time metals/forex, needs an API token) ───────
+export const OANDA_SYMBOLS: Record<string, string> = {
+  GOLD: 'XAU_USD',
+  XAUUSD: 'XAU_USD',
+  XAUSD: 'XAU_USD',
+  SILVER: 'XAG_USD',
+  XAGUSD: 'XAG_USD',
+}
+
+export function resolveOandaSymbol(raw: string): string | null {
+  return OANDA_SYMBOLS[raw.toUpperCase()] ?? null
+}
+
+export function isOandaSymbol(symbol: string): boolean {
+  return Boolean(resolveOandaSymbol(symbol))
+}
+
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+
+/** OANDA v20 granularities. Missing ones are built by aggregation. */
+export const OANDA_GRANULARITIES: Record<
+  string,
+  { granularity: string; bucketMs?: number }
+> = {
+  '1m': { granularity: 'M1' },
+  '3m': { granularity: 'M1', bucketMs: 3 * MINUTE },
+  '5m': { granularity: 'M5' },
+  '15m': { granularity: 'M15' },
+  '30m': { granularity: 'M30' },
+  '1h': { granularity: 'H1' },
+  '2h': { granularity: 'H2' },
+  '4h': { granularity: 'H4' },
+  '6h': { granularity: 'H6' },
+  '12h': { granularity: 'H12' },
+  '1d': { granularity: 'D' },
+  '3d': { granularity: 'D', bucketMs: 3 * DAY },
+  '1w': { granularity: 'W' },
+  '1M': { granularity: 'M' },
+}
+
+/** Source metadata sent by /api/market so the UI shows the correct badge. */
+export type MarketSourceMeta = {
+  source: string
+  live: boolean
+  delayed: boolean
+  closed: boolean
+}
+
+export const UNKNOWN_SOURCE: MarketSourceMeta = {
+  source: 'unknown',
+  live: false,
+  delayed: true,
+  closed: false,
 }
 
 /** Map our internal symbols to Yahoo Finance tickers. */

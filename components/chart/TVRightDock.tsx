@@ -82,7 +82,9 @@ export default function TVRightDock() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
   const { items, updatePrice } = useWatchlistStore()
-  const { symbol, currentPrice, change, changePercent, volume24h, high24h, low24h, savedStrategies, deleteStrategy } = useChartStore()
+  const { symbol, currentPrice, change, changePercent, volume24h, high24h, low24h, savedStrategies, deleteStrategy, dataSource } = useChartStore()
+  const feedIsLive = dataSource.source !== 'unknown' ? dataSource.live : isCryptoSymbol(symbol)
+  const feedClosed = dataSource.closed && !isCryptoSymbol(symbol)
 
   // Subscribe to all multi-market symbols
   useEffect(() => {
@@ -270,7 +272,8 @@ export default function TVRightDock() {
                 {/* News Mini Card */}
                 <div className="bg-[#f8f9fd] rounded-lg p-2.5 border border-[#f0f3fa]">
                   <div className="text-[10px] text-[#787b86] font-medium">
-                    Market Analysis · {isCryptoSymbol(symbol) ? 'Live Feed' : 'Delayed Feed'}
+                    Market Analysis ·{' '}
+                    {feedClosed ? 'Market Closed' : feedIsLive ? 'Live Feed' : 'Delayed Feed'}
                   </div>
                   <div className="text-[11px] font-medium text-[#131722] mt-0.5 leading-snug">
                     {symbol} institutional liquidity & depth indicators remain strong across global exchanges.

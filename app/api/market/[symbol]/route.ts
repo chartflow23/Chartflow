@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import {
   BINANCE_INTERVALS,
   YAHOO_PLANS,
+  OANDA_GRANULARITIES,
   aggregateCandles,
   isCryptoSymbol,
+  isOandaSymbol,
+  resolveOandaSymbol,
   resolveYahooSymbol,
   type Candle,
   type YahooPlan,
@@ -11,6 +14,49 @@ import {
 
 const BINANCE_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com']
 const YAHOO_HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com']
+
+// OANDA v20. Only a Personal Access Token is needed for market data —
+// an account ID is not required for candles/pricing endpoints.
+const OANDA_API_TOKEN = process.env.OANDA_API_TOKEN
+const OANDA_HOST =
+  process.env.OANDA_ENV === 'live'
+    ? 'https://api-fxtrade.oanda.com'
+    : 'https://api-fxpractice.oanda.com'
+
+function isOandaConfigured(): boolean {
+  return Boolean(OANDA_API_TOKEN)
+}
+
+const BAR_MS: Record<string, number> = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '6h': 21_600_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+  '3d': 259_200_000,
+  '1w': 604_800_000,
+  '1M': 2_592_000_000,
+}
+
+/**
+ * Crypto trades 24/7. Stocks/forex/metals do not: on weekends (and whenever
+ * the last real tick is much older than the bar) we must say "closed" instead
+ * of presenting the final Friday price as if the market were still open.
+ */
+function marketIsClosed(symbol: string, timeframe: string, asOf?: number): boolean {
+  if (isCryptoSymbol(symbol)) return false
+  const day = new Date().getUTCDay()
+  if (day === 0 || day === 6) return true
+  if (!asOf || !Number.isFinite(asOf)) return false
+  const bar = BAR_MS[timeframe] ?? 3_600_000
+  return Date.now() - asOf > Math.max(bar * 2.5, 2 * 3_600_000)
+}
 
 // Ticker-only requests need a handful of candles, not a full history.
 const YAHOO_TICKER_PLAN = { interval: '1d', range: '5d' }
@@ -47,6 +93,7 @@ type Ticker = {
   high24h: number
   low24h: number
   volume24h: number
+  open24h: number
 }
 
 async function getJson(url: string): Promise<any> {
@@ -182,6 +229,8 @@ async function cryptoPayload(
   const last = klines[klines.length - 1]
   const price = rawTicker ? Number(rawTicker.lastPrice) : last.close
 
+  const open24 = rawTicker ? Number(rawTicker.openPrice) : (last?.open ?? price)
+
   const ticker: Ticker = {
     symbol,
     price,
@@ -190,12 +239,93 @@ async function cryptoPayload(
     high24h: rawTicker ? Number(rawTicker.highPrice) : last?.high ?? price,
     low24h: rawTicker ? Number(rawTicker.lowPrice) : last?.low ?? price,
     volume24h: rawTicker ? Number(rawTicker.volume) : last?.volume ?? 0,
+    open24h: Number.isFinite(open24) && open24 > 0 ? open24 : price,
   }
 
   return {
     klines,
     ticker,
+    asOf: Date.now(),
     source: 'binance' as const,
+    live: true,
+    delayed: false,
+  }
+}
+
+/**
+ * OANDA v20 — real-time spot feed for XAU/USD and XAG/USD.
+ * Requires OANDA_API_TOKEN in the environment (server-side only).
+ */
+async function oandaPayload(
+  symbol: string,
+  timeframe: string,
+  limit: number,
+  tickerOnly: boolean
+) {
+  const instrument = resolveOandaSymbol(symbol)
+  if (!instrument || !OANDA_API_TOKEN) throw new Error('OANDA is not configured')
+
+  const headers = {
+    Authorization: `Bearer ${OANDA_API_TOKEN}`,
+    Accept: 'application/json',
+    'User-Agent': BROWSER_UA,
+  }
+
+  async function getCandles(granularity: string, count: number): Promise<any[]> {
+    const url =
+      `${OANDA_HOST}/v3/instruments/${instrument}/candles` +
+      `?granularity=${granularity}&count=${count}&priceMode=M`
+
+    const res = await fetch(url, { headers, cache: 'no-store' })
+    if (!res.ok) throw new Error(`OANDA ${res.status}`)
+    const json = await res.json()
+    if (!Array.isArray(json?.candles) || json.candles.length === 0) {
+      throw new Error(`No OANDA candles for ${instrument}`)
+    }
+    return json.candles
+  }
+
+  const plan = OANDA_GRANULARITIES[timeframe] ?? OANDA_GRANULARITIES['1h']
+
+  // One small H1 request gives us a genuine 24h change/high/low/volume.
+  const dayCandles = await getCandles('H1', 24)
+
+  let raw = tickerOnly ? [] : await getCandles(plan.granularity, limit)
+
+  let klines: Candle[] = raw.map((c: any, i: number) => ({
+    time: Date.parse(c.time),
+    open: Number(c.open),
+    high: Number(c.high),
+    low: Number(c.low),
+    close: Number(c.close),
+    volume: Number(c.volume || 0),
+    isClosed: c.complete === true && i < raw.length - 1,
+  }))
+
+  if (plan.bucketMs) klines = aggregateCandles(klines, plan.bucketMs)
+  if (klines.length > limit) klines = klines.slice(-limit)
+
+  const price = Number(dayCandles[dayCandles.length - 1].close)
+  const open24 = Number(dayCandles[0].open)
+  const change = price - open24
+  const changePercent = open24 ? (change / open24) * 100 : 0
+
+  const ticker: Ticker = {
+    symbol,
+    price,
+    change,
+    changePercent,
+    high24h: Math.max(...dayCandles.map((c: any) => Number(c.high))),
+    low24h: Math.min(...dayCandles.map((c: any) => Number(c.low))),
+    volume24h: dayCandles.reduce((sum: number, c: any) => sum + Number(c.volume || 0), 0),
+    open24h: open24,
+  }
+
+  return {
+    klines,
+    ticker,
+    asOf: Date.parse(dayCandles[dayCandles.length - 1].time),
+    source: 'oanda' as const,
     live: true,
     delayed: false,
   }
@@ -288,6 +418,21 @@ async function yahooPayload(
     meta.fulldayChangePercent ?? meta.regularMarketChangePercent ?? 0
   )
 
+  // `chartPreviousClose` is the price at the START of the requested range —
+  // for a 1h chart with range=1mo it can be thousands of points away. Never
+  // use it as the session open. Use the real open when present, otherwise
+  // derive it from the 24h change, which Yahoo reports vs the previous close.
+  const reportedOpen = Number(meta.regularMarketOpen)
+  const derivedOpen = price - change
+  const openRaw =
+    Number.isFinite(reportedOpen) &&
+    reportedOpen > 0 &&
+    Math.abs(reportedOpen - price) / price < 0.25
+      ? reportedOpen
+      : derivedOpen
+  const open24h =
+    Number.isFinite(openRaw) && openRaw > 0 ? Number(openRaw.toFixed(decimals)) : price
+
   const ticker: Ticker = {
     symbol,
     price: Number(price.toFixed(decimals)),
@@ -296,11 +441,13 @@ async function yahooPayload(
     high24h: Number(Number(meta.regularMarketDayHigh ?? last.high).toFixed(decimals)),
     low24h: Number(Number(meta.regularMarketDayLow ?? last.low).toFixed(decimals)),
     volume24h: Number(meta.regularMarketVolume ?? last.volume ?? 0),
+    open24h,
   }
 
   return {
     klines,
     ticker,
+    asOf: Number.isFinite(marketTime) && marketTime > 0 ? marketTime : Date.now(),
     source: 'yahoo' as const,
     live: false,
     delayed: true,
@@ -313,6 +460,7 @@ async function yahooPayload(
 // real value instead of breaking the UI.
 const CANDLE_TTL_MS = 12_000
 const TICKER_TTL_MS = 25_000
+const OANDA_TTL_MS = 3_000
 const STALE_TTL_MS = 10 * 60_000
 
 const memoryCache = new Map<
@@ -348,17 +496,32 @@ export async function GET(req: NextRequest, { params }: { params: { symbol: stri
     const now = Date.now()
 
     if (cached && cached.expires > now) {
-      return NextResponse.json(cached.payload, {
-        headers: { 'Cache-Control': 'no-store', 'X-Market-Cache': 'HIT' },
-      })
+      return NextResponse.json(
+        {
+          ...cached.payload,
+          marketClosed: marketIsClosed(symbol, timeframe, cached.payload.asOf),
+        },
+        { headers: { 'Cache-Control': 'no-store', 'X-Market-Cache': 'HIT' } }
+      )
     }
 
     try {
-      const payload = isCryptoSymbol(symbol)
+      const payload: any = isCryptoSymbol(symbol)
         ? await cryptoPayload(symbol, timeframe, limit, tickerOnly)
+        : isOandaSymbol(symbol) && isOandaConfigured()
+        ? await oandaPayload(symbol, timeframe, limit, tickerOnly).catch(() =>
+            yahooPayload(symbol, timeframe, limit, tickerOnly)
+          )
         : await yahooPayload(symbol, timeframe, limit, tickerOnly)
 
-      const ttl = tickerOnly ? TICKER_TTL_MS : CANDLE_TTL_MS
+      payload.marketClosed = marketIsClosed(symbol, timeframe, payload.asOf)
+
+      const ttl =
+        payload.source === 'oanda'
+          ? OANDA_TTL_MS
+          : tickerOnly
+          ? TICKER_TTL_MS
+          : CANDLE_TTL_MS
       memoryCache.set(cacheKey, {
         expires: now + ttl,
         staleUntil: now + STALE_TTL_MS,
@@ -375,9 +538,13 @@ export async function GET(req: NextRequest, { params }: { params: { symbol: stri
       })
     } catch (err) {
       if (cached && cached.staleUntil > now) {
-        return NextResponse.json(cached.payload, {
-          headers: { 'Cache-Control': 'no-store', 'X-Market-Cache': 'STALE' },
-        })
+        return NextResponse.json(
+          {
+            ...cached.payload,
+            marketClosed: marketIsClosed(symbol, timeframe, cached.payload.asOf),
+          },
+          { headers: { 'Cache-Control': 'no-store', 'X-Market-Cache': 'STALE' } }
+        )
       }
       throw err
     }

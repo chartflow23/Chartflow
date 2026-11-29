@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase/client'
+import ChartFlowLogo from '@/components/brand/ChartFlowLogo'
 
 function CallbackContent() {
   const router = useRouter()
@@ -58,10 +59,7 @@ function CallbackContent() {
     <div className="min-h-screen bg-[#0b0e14] text-white flex items-center justify-center p-6">
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-white/[0.04] p-8 text-center">
         <div className="mx-auto w-12 h-12 rounded-xl bg-white flex items-center justify-center mb-5">
-          <svg className="w-7 h-7 fill-[#131722]" viewBox="0 0 36 28">
-            <path d="M14 22H7V11H0V4h14v18zM28 22h-8l7.5-18h8L28 22z" />
-            <circle cx="20" cy="7.5" r="3.5" />
-          </svg>
+          <ChartFlowLogo className="w-7 h-7 text-[#131722]" />
         </div>
 
         {error ? (

@@ -22,6 +22,7 @@ export type TickerData = {
   high24h: number
   low24h: number
   volume24h: number
+  open24h?: number
 }
 
 export type OrderBookEntry = { price: number; quantity: number }
@@ -58,8 +59,8 @@ export const GLOBAL_MARKETS: Record<string, MarketAsset> = {
     volume24h: 384000,
     high24h: 3712.80,
     low24h: 3578.80,
-    description: 'Gold Ounce Spot (XAU/USD)',
-    exchange: 'COMEX',
+    description: 'Gold Ounce Spot (XAU/USD) — OANDA live feed when configured',
+    exchange: 'OANDA / COMEX',
   },
   SILVER: {
     symbol: 'SILVER',

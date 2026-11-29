@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { subscribeWithSelector, persist } from 'zustand/middleware'
 import type { KlineData } from '@/lib/websocket/binance'
+import { UNKNOWN_SOURCE, type MarketSourceMeta } from '@/lib/market/config'
 
 export type Timeframe = '1m' | '3m' | '5m' | '15m' | '30m' | '1h' | '2h' | '4h' | '6h' | '12h' | '1d' | '3d' | '1w' | '1M'
 
@@ -40,6 +41,9 @@ export type ChartDrawing = {
   text?: string
   stopPrice?: number
   targetPrice?: number
+  /** Fibonacci retracement levels (fractions between p1 and p2). */
+  fibLevels?: number[]
+  fibShowLabels?: boolean
 }
 
 export type BacktestTrade = {
@@ -85,6 +89,8 @@ type ChartState = {
 
   currentPrice: number
   prevClose: number
+  /** Session/24h open from the real ticker — not the current bar's open. */
+  dayOpen: number
   ohlc: { open: number; high: number; low: number; close: number }
   volume: number
   change: number
@@ -95,6 +101,7 @@ type ChartState = {
   klines: KlineData[]
 
   isConnected: boolean
+  dataSource: MarketSourceMeta
   isLoading: boolean
   activeTool: DrawingTool
   activeDrawingColor: string
@@ -116,9 +123,17 @@ type ChartState = {
   setPrevClose: (price: number) => void
   setOHLC: (o: number, h: number, l: number, c: number) => void
   setVolume: (vol: number) => void
-  set24hStats: (high: number, low: number, vol: number, change: number, pct: number) => void
+  set24hStats: (
+    high: number,
+    low: number,
+    vol: number,
+    change: number,
+    pct: number,
+    dayOpen?: number
+  ) => void
   setKlines: (klines: KlineData[]) => void
   setConnected: (connected: boolean) => void
+  setDataSource: (meta: MarketSourceMeta) => void
   setLoading: (loading: boolean) => void
   setActiveTool: (tool: DrawingTool) => void
   setActiveDrawingColor: (color: string) => void
@@ -211,6 +226,7 @@ export const useChartStore = create<ChartState>()(
 
         currentPrice: 0,
         prevClose: 0,
+        dayOpen: 0,
         ohlc: { open: 0, high: 0, low: 0, close: 0 },
         volume: 0,
         change: 0,
@@ -221,6 +237,7 @@ export const useChartStore = create<ChartState>()(
         klines: [],
 
         isConnected: false,
+        dataSource: UNKNOWN_SOURCE,
         isLoading: true,
         activeTool: 'crosshair',
         activeDrawingColor: '#2962ff',
@@ -234,28 +251,43 @@ export const useChartStore = create<ChartState>()(
         backtestResult: null,
         savedStrategies: DEFAULT_STRATEGIES,
 
-        setSymbol: (symbol) => set({ symbol }),
+        setSymbol: (symbol) =>
+          set({ symbol, dayOpen: 0, change: 0, changePercent: 0, dataSource: UNKNOWN_SOURCE }),
         setTimeframe: (timeframe) => set({ timeframe, isLoading: true }),
         setChartType: (chartType) => set({ chartType }),
         setLayoutMode: (layoutMode) => set({ layoutMode }),
 
         setCurrentPrice: (currentPrice) =>
-          set((state) => ({
-            currentPrice,
-            change: state.prevClose ? currentPrice - state.prevClose : state.change,
-            changePercent: state.prevClose
-              ? ((currentPrice - state.prevClose) / state.prevClose) * 100
-              : state.changePercent,
-          })),
+          set((state) => {
+            // TradingView-style 24h change: always measured from the session
+            // open, never from the previous *bar* close.
+            if (state.dayOpen > 0) {
+              const change = currentPrice - state.dayOpen
+              return {
+                currentPrice,
+                change,
+                changePercent: (change / state.dayOpen) * 100,
+              }
+            }
+            return { currentPrice }
+          }),
 
         setPrevClose: (prevClose) => set({ prevClose }),
         setOHLC: (open, high, low, close) => set({ ohlc: { open, high, low, close } }),
         setVolume: (volume) => set({ volume }),
-        set24hStats: (high24h, low24h, volume24h, change, changePercent) =>
-          set({ high24h, low24h, volume24h, change, changePercent }),
+        set24hStats: (high24h, low24h, volume24h, change, changePercent, dayOpen) =>
+          set({
+            high24h,
+            low24h,
+            volume24h,
+            change,
+            changePercent,
+            ...(dayOpen && dayOpen > 0 ? { dayOpen } : {}),
+          }),
         setKlines: (klines) => set({ klines }),
 
         setConnected: (isConnected) => set({ isConnected }),
+        setDataSource: (dataSource) => set({ dataSource }),
         setLoading: (isLoading) => set({ isLoading }),
         setActiveTool: (activeTool) => set({ activeTool }),
         setActiveDrawingColor: (activeDrawingColor) => set({ activeDrawingColor }),

@@ -27,7 +27,15 @@ export default function TVBottomDock() {
     setBacktestResult,
     saveStrategy,
     savedStrategies,
+    dataSource,
   } = useChartStore()
+
+  const sourceKnown = dataSource.source !== 'unknown'
+  const live = sourceKnown ? dataSource.live : isCryptoSymbol(symbol)
+  const closed = dataSource.closed && !isCryptoSymbol(symbol)
+  const sourceLabel = (
+    sourceKnown ? dataSource.source : isCryptoSymbol(symbol) ? 'binance' : 'yahoo'
+  ).toUpperCase()
 
   const [strategyName, setStrategyName] = useState('EMA 9/21 Momentum Cross')
   const [code, setCode] = useState(savedStrategies[0]?.code || '')
@@ -338,10 +346,12 @@ export default function TVBottomDock() {
         </div>
 
         <div className="flex items-center gap-2 text-[#787b86] text-[11px] font-mono">
-          <span>{isCryptoSymbol(symbol) ? 'BINANCE LIVE' : 'YAHOO DELAYED'}</span>
+          <span>
+            {sourceLabel} {closed ? 'CLOSED' : live ? 'LIVE' : 'DELAYED'}
+          </span>
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              isCryptoSymbol(symbol) ? 'bg-[#089981]' : 'bg-amber-500'
+              closed ? 'bg-zinc-500' : live ? 'bg-[#089981]' : 'bg-amber-500'
             }`}
           />
         </div>

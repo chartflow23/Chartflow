@@ -6,6 +6,7 @@ import { Search, Globe, ChevronDown } from 'lucide-react'
 import ThreeDSections from '@/components/home/ThreeDSections'
 import SymbolSearch from '@/components/chart/SymbolSearch'
 import UserMenu from '@/components/auth/UserMenu'
+import ChartFlowLogo from '@/components/brand/ChartFlowLogo'
 import {
   binanceWS,
   fetchAllTickers,
@@ -66,10 +67,7 @@ export default function HomePortal() {
         <div className="max-w-[1480px] mx-auto h-full px-6 sm:px-8 flex items-center justify-between gap-6">
           <div className="flex items-center gap-7">
             <Link href="/" className="flex items-center gap-3 group shrink-0">
-              <svg className="w-9 h-9 text-white fill-current transition-transform group-hover:scale-105" viewBox="0 0 36 28">
-                <path d="M14 22H7V11H0V4h14v18zM28 22h-8l7.5-18h8L28 22z" />
-                <circle cx="20" cy="7.5" r="3.5" />
-              </svg>
+              <ChartFlowLogo className="w-9 h-9 text-white transition-transform group-hover:scale-105" />
               <span className="font-extrabold text-white text-2xl tracking-tight">ChartFlow</span>
             </Link>
 

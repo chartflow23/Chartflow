@@ -9,7 +9,7 @@ import {
 } from '@/lib/indicators/calculator'
 import SymbolIcon from '@/components/chart/SymbolIcon'
 import { useAuth } from '@/components/auth/auth-context'
-import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles } from 'lucide-react'
+import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles, Settings2, Plus } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -169,6 +169,8 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
   const [orderQty, setOrderQty] = useState('0.01')
   const [utcTime, setUtcTime] = useState('')
   const [autoScaleUi, setAutoScaleUi] = useState(true)
+  const [fibPanelOpen, setFibPanelOpen] = useState(false)
+  const [fibNewLevel, setFibNewLevel] = useState('')
 
   const {
     chartType,
@@ -195,6 +197,8 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     set24hStats,
     setKlines,
     setConnected,
+    setDataSource,
+    dataSource,
     setLoading,
     currentPrice,
     change,
@@ -206,6 +210,42 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
   const { user, requireAuth } = useAuth()
 
   const selectedDrawing = drawings.find((d) => d.id === selectedDrawingId && d.symbol === symbol) || null
+
+  const addFibLevel = (raw: string) => {
+    if (!selectedDrawing) return
+    const pct = parseFloat(raw.replace(',', '.'))
+    if (!Number.isFinite(pct) || pct < 0 || pct > 500) return
+    const level = pct / 100
+    const current = selectedDrawing.fibLevels ?? FIB_LEVELS
+    if (current.some((l) => Math.abs(l - level) < 0.0005)) return
+    updateDrawing(selectedDrawing.id, { fibLevels: [...current, level] })
+    setFibNewLevel('')
+  }
+
+  useEffect(() => {
+    setFibPanelOpen(false)
+    setFibNewLevel('')
+  }, [selectedDrawingId])
+
+  // Drawing hotkeys: F = Fibonacci retracement, Esc = cancel, Del = remove.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key.toLowerCase() === 'f' && user && !drawingsLocked) {
+        setActiveTool('fibonacci_retracement')
+      } else if (e.key === 'Escape') {
+        setActiveTool('crosshair')
+        setSelectedDrawingId(null)
+        setFibPanelOpen(false)
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawing) {
+        removeDrawing(selectedDrawing.id)
+        setSelectedDrawingId(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [user, drawingsLocked, setActiveTool, setSelectedDrawingId, selectedDrawing, removeDrawing])
 
   // Candle countdown + UTC clock
   useEffect(() => {
@@ -757,26 +797,58 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           ctx.lineTo(x2 - 12 * Math.cos(angle + Math.PI / 6), y2 - 12 * Math.sin(angle + Math.PI / 6))
           ctx.closePath(); ctx.fillStyle = drawColor; ctx.fill()
         } else if (d.tool === 'fibonacci_retracement') {
-          if (!isSelected) {
-            const lx = Math.min(x1, x2), rx = Math.max(x1, x2)
-            const diff = d.p2.price - d.p1.price
-            FIB_LEVELS.forEach((lvl, idx) => {
-              const lp = d.p1.price + diff * lvl
-              const ly = priceToY(lp)
-              const colors = ['#787b86', '#f23645', '#ff7b1c', '#089981', '#2962ff', '#8957e5', '#787b86']
-              ctx.strokeStyle = colors[idx % colors.length]
-              ctx.setLineDash(lvl === 0.5 || lvl === 0.618 ? [] : [4, 3])
-              ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(rx, ly); ctx.stroke(); ctx.setLineDash([])
-              ctx.fillStyle = colors[idx % colors.length]
-              ctx.font = '10px Inter, sans-serif'
-              ctx.textAlign = 'left'
-              ctx.fillText(`${lvl} (${lp.toFixed(2)})`, lx + 4, ly - 3)
-            })
+          // Levels remain visible while selected so they can be dragged,
+          // toggled and edited from the floating control panel.
+          const levels = d.fibLevels && d.fibLevels.length > 0 ? d.fibLevels : FIB_LEVELS
+          const showLabels = d.fibShowLabels !== false
+          const diff = d.p2.price - d.p1.price
+          const lx = Math.min(x1, x2), rx = Math.max(x1, x2)
+          const dec = d.p1.price < 10 ? 4 : 2
+          const colors = ['#787b86', '#f23645', '#ff7b1c', '#089981', '#2962ff', '#8957e5', '#787b86']
+          const rows = [...levels].sort((a, b) => a - b).map((lvl) => ({
+            lvl,
+            y: priceToY(d.p1.price + diff * lvl),
+          }))
+
+          // Soft zones between consecutive levels (TradingView style).
+          for (let i = 0; i < rows.length - 1; i++) {
+            const top = Math.min(rows[i].y, rows[i + 1].y)
+            const zoneH = Math.abs(rows[i + 1].y - rows[i].y)
+            if (zoneH < 1) continue
+            ctx.fillStyle = i % 2 === 0 ? 'rgba(41,98,255,0.065)' : 'rgba(8,153,129,0.055)'
+            ctx.fillRect(lx, top, Math.max(1, rx - lx), zoneH)
           }
-          ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 1.5
-            ;[[x1, y1], [x2, y2]].forEach(([hx, hy]) => {
-              ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
-            })
+
+          rows.forEach(({ lvl, y }, idx) => {
+            const price = d.p1.price + diff * lvl
+            const color = colors[idx % colors.length]
+            const major = lvl === 0.5 || lvl === 0.618
+            ctx.strokeStyle = color
+            ctx.lineWidth = (d.lineWidth || 1.5) + (major ? 0.5 : 0)
+            ctx.setLineDash(lvl === 0 || lvl === 1 ? [] : [4, 3])
+            ctx.beginPath(); ctx.moveTo(lx, y); ctx.lineTo(rx, y); ctx.stroke()
+            ctx.setLineDash([])
+
+            if (showLabels) {
+              const pct = Number((lvl * 100).toFixed(1))
+              const label = `${pct}%  ${price.toFixed(dec)}`
+              ctx.font = '10px Inter, sans-serif'
+              ctx.textAlign = 'right'
+              const labelX = Math.min(plotW - 6, Math.max(lx + 70, rx + 4))
+              const tw = ctx.measureText(label).width
+              ctx.fillStyle = 'rgba(255,255,255,0.9)'
+              ctx.fillRect(labelX - tw - 6, y - 7, tw + 8, 14)
+              ctx.fillStyle = color
+              ctx.fillText(label, labelX - 2, y + 3)
+            }
+          })
+
+          ctx.fillStyle = '#ffffff'
+          ctx.strokeStyle = drawColor
+          ctx.lineWidth = 1.5
+          ;[[x1, y1], [x2, y2]].forEach(([hx, hy]) => {
+            ctx.beginPath(); ctx.arc(hx, hy, isSelected ? 4 : 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+          })
         } else if (d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range') {
           const rx = Math.min(x1, x2), ry = Math.min(y1, y2)
           const pct = ((d.p2.price - d.p1.price) / d.p1.price) * 100
@@ -1151,7 +1223,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     let active = true
     setLoading(true)
     Promise.all([
-      fetchKlines(symbol, timeframe, 1000),
+      fetchKlines(symbol, timeframe, 1000, setDataSource),
       fetchTicker24h(symbol).catch(() => null),
     ]).then(([klines, ticker]) => {
       if (!active) return
@@ -1166,13 +1238,21 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         const prev = klines[klines.length - 2]
         if (last) { setCurrentPrice(last.close); setOHLC(last.open, last.high, last.low, last.close); setVolume(last.volume) }
         if (prev) setPrevClose(prev.close)
-        if (ticker) set24hStats(ticker.high24h, ticker.low24h, ticker.volume24h, ticker.change, ticker.changePercent)
+        if (ticker)
+          set24hStats(
+            ticker.high24h,
+            ticker.low24h,
+            ticker.volume24h,
+            ticker.change,
+            ticker.changePercent,
+            ticker.open24h
+          )
       }
       setLoading(false)
       render()
     }).catch(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [symbol, timeframe, compact])
+  }, [symbol, timeframe, compact, setDataSource])
 
   // Live WebSocket
   useEffect(() => {
@@ -1695,9 +1775,24 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
               <span className="text-[#787b86]">·</span>
               <span>{exchangeText}</span>
             </div>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#e6f7f1] text-[#089981] text-[10px] font-semibold">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#089981]" />
-              Open
+            <span
+              title={
+                dataSource.closed
+                  ? 'Market closed — showing the last real price from the previous session'
+                  : 'Market open'
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                dataSource.closed
+                  ? 'bg-[#f0f3fa] text-[#787b86]'
+                  : 'bg-[#e6f7f1] text-[#089981]'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  dataSource.closed ? 'bg-[#787b86]' : 'bg-[#089981]'
+                }`}
+              />
+              {dataSource.closed ? 'Market Closed' : 'Market Open'}
             </span>
             {activeCandle && (
               <div className="flex items-center gap-2 text-xs tabular-nums ml-1">
@@ -1780,10 +1875,22 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
 
       {/* ── Floating Selected Drawing Toolbar (White TradingView Style) ── */}
       {selectedDrawing && (
+        <>
         <div className="absolute top-3 right-24 z-30 flex items-center bg-white border border-[#e0e3eb] rounded-lg shadow-lg px-2.5 py-1.5 gap-2">
           <span className="text-[11px] font-medium text-[#787b86] capitalize border-r border-[#e0e3eb] pr-2">
             {selectedDrawing.tool.replace(/_/g, ' ')}
           </span>
+          {selectedDrawing.tool === 'fibonacci_retracement' && (
+            <button
+              onClick={() => setFibPanelOpen(!fibPanelOpen)}
+              title="Fibonacci level settings"
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                fibPanelOpen ? 'bg-[#e3effd] text-[#2962ff]' : 'text-[#131722] hover:bg-[#f0f3fa]'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" /> Levels
+            </button>
+          )}
           <div className="flex items-center gap-1.5 border-r border-[#e0e3eb] pr-2">
             {COLOR_PALETTE.map((c) => (
               <button
@@ -1819,6 +1926,85 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {fibPanelOpen && selectedDrawing.tool === 'fibonacci_retracement' && (
+          <div className="absolute top-[52px] right-24 z-40 w-[268px] bg-white border border-[#e0e3eb] rounded-lg shadow-xl p-3 text-[#131722]">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[10px] uppercase font-bold tracking-wide text-[#787b86]">
+                Fibonacci levels
+              </span>
+              <button
+                onClick={() => setFibPanelOpen(false)}
+                className="p-0.5 rounded hover:bg-[#f0f3fa]"
+              >
+                <X className="w-3 h-3 text-[#787b86]" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 mb-2">
+              {[...(selectedDrawing.fibLevels ?? FIB_LEVELS)]
+                .sort((a, b) => a - b)
+                .map((lvl) => {
+                  const pct = Number((lvl * 100).toFixed(1))
+                  return (
+                    <button
+                      key={lvl}
+                      onClick={() => {
+                        const current = selectedDrawing.fibLevels ?? FIB_LEVELS
+                        const next = current.some((l) => Math.abs(l - lvl) < 0.0005)
+                          ? current.filter((l) => Math.abs(l - lvl) >= 0.0005)
+                          : [...current, lvl]
+                        updateDrawing(selectedDrawing.id, { fibLevels: next })
+                      }}
+                      className="py-1 rounded border border-[#d8dce5] text-[10px] font-semibold hover:bg-[#f0f3fa]"
+                      title={`Toggle ${pct}%`}
+                    >
+                      {pct}%
+                    </button>
+                  )
+                })}
+            </div>
+
+            <div className="flex gap-1.5">
+              <input
+                value={fibNewLevel}
+                onChange={(e) => setFibNewLevel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') addFibLevel(fibNewLevel)
+                }}
+                placeholder="مستوى % (مثال 78.6)"
+                className="flex-1 min-w-0 px-2 py-1 border border-[#d8dce5] rounded text-[11px] outline-none focus:border-[#2962ff]"
+              />
+              <button
+                onClick={() => addFibLevel(fibNewLevel)}
+                title="Add level"
+                className="px-2 rounded bg-[#2962ff] text-white hover:bg-[#1e4fd7]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between mt-2 pt-2 border-t border-[#e0e3eb]">
+              <label className="flex items-center gap-1.5 text-[11px] text-[#50535c] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedDrawing.fibShowLabels !== false}
+                  onChange={(e) =>
+                    updateDrawing(selectedDrawing.id, { fibShowLabels: e.target.checked })
+                  }
+                />
+                Show prices
+              </label>
+              <button
+                onClick={() => updateDrawing(selectedDrawing.id, { fibLevels: FIB_LEVELS })}
+                className="text-[11px] font-medium text-[#2962ff] hover:underline"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+        )}
+        </>
       )}
 
       {/* ── Drawing Mode Hint ── */}

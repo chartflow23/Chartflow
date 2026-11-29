@@ -112,9 +112,62 @@ select * from public.chart_layouts;
 
 ---
 
+## 8) إعداد الإنتاج على Vercel (مهم لتسجيل الدخول)
+
+السبب الأكثر شيوعًا لعدم عمل "تسجيل الدخول بجوجل" على Vercel هو غياب متغيرات البيئة. المتغيرات في `.env.local` **لا تُرفع إلى GitHub** ولا يراها Vercel، لذا يجب إضافتها يدويًا هناك.
+
+### أ) متغيرات البيئة في Vercel
+
+افتح مشروعك على Vercel → **Settings → Environment Variables**، وأضف:
+
+| الاسم | القيمة |
+| --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | `https://ajtlduzzugdnuzqdywto.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | `sb_publishable_P81M-9yQRVSZjpl07wHFmA_4WwaW7fn` |
+| `NEXT_PUBLIC_APP_NAME` | `ChartFlow Pro` |
+| `NEXT_PUBLIC_APP_URL` | `https://<دومينك>.vercel.app` |
+
+- اختر **Production** (وإن أردت Preview/Development أضفها لهم أيضًا).
+- لا تضف `GEMINI_API_KEY` إلا إذا كنت تستخدم تحليل الذكاء الاصطناعي.
+- **لا تضع أبدًا** مفتاح `service_role` هنا.
+
+> ⚠️ بعد إضافة أو تعديل أي متغير، يجب عمل **Redeploy** من تبويب **Deployments** (النشر القديم لا يقرأ المتغيرات الجديدة).
+
+### ب) روابط العودة في Supabase
+
+من Supabase → **Authentication → URL Configuration**:
+
+- **Site URL** اجعله دومين Vercel:
+  ```
+  https://<دومينك>.vercel.app
+  ```
+- في **Redirect URLs** أضف (مع الإبقاء على روابط localhost للتطوير):
+  ```
+  https://<دومينك>.vercel.app
+  https://<دومينك>.vercel.app/**
+  https://<دومينك>.vercel.app/auth/callback
+  ```
+
+### ج) Google Cloud
+
+لا تحتاج لتغيير شيء إذا كان رابط التحويل موجودًا أصلًا:
+
+```
+https://ajtlduzzugdnuzqdywto.supabase.co/auth/v1/callback
+```
+
+### د) اختبار سريع بعد النشر
+
+1. افتح `https://<دومينك>.vercel.app/chart/BTCUSDT`.
+2. اختر أداة رسم من الشريط الأيسر → يجب أن تظهر نافذة Google.
+3. سجّل الدخول، ارسم خطًا، وأعد التحميل — يجب أن تبقى الرسومات محفوظة.
+4. تأكد من ظهور شارة `LIVE` للكريبتو و`DELAYED` للفوركس/الأسهم.
+
+---
+
 ## ملاحظات مهمة
 
 - **بدون إعداد Supabase** يعمل الموقع للعرض فقط، وأدوات الرسم تطلب تسجيل الدخول وتظهر رسالة بأن المفاتيح ناقصة.
 - **الرسومات تُحفظ تلقائيًا** بعد كل تعديل (بتأخير 0.7 ثانية لتجميع التعديلات).
 - **الحد المجاني** من Supabase كافٍ للتطوير والاختبار. راجع خطة الاستخدام عند النمو.
-- **Vercel**: أضف نفس متغيرات البيئة في Project Settings → Environment Variables، وأضف رابط `/auth/callback` الخاص بالدومين في Supabase.
+- **مصدر البيانات**: الكريبتو من Binance (لحظي عبر WebSocket)، والباقي من Yahoo Finance (متأخر). لا توجد أسعار محاكاة.

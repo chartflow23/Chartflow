@@ -1,6 +1,7 @@
 'use client'
 
 import { useChartStore } from '@/store/chartStore'
+import { isCryptoSymbol } from '@/lib/market/config'
 import { TrendingUp, TrendingDown, BarChart2, Activity } from 'lucide-react'
 
 function fmt(n: number, dec = 2) {
@@ -25,6 +26,7 @@ export default function StatsBar() {
   } = useChartStore()
 
   const isUp = changePercent >= 0
+  const isCrypto = isCryptoSymbol(symbol)
   const base = symbol.replace(/USDT|BUSD|BTC|ETH$/, '')
 
   const stats = [
@@ -57,6 +59,20 @@ export default function StatsBar() {
           className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-[#089981] animate-pulse' : 'bg-zinc-600'}`}
         />
         <span className="text-zinc-500 font-mono font-semibold tracking-wider uppercase text-[10px]">{symbol}</span>
+        <span
+          title={
+            isCrypto
+              ? 'Real-time Binance WebSocket feed'
+              : 'Yahoo Finance feed — quotes may be delayed by the exchange'
+          }
+          className={`px-1 py-0.5 rounded text-[9px] font-bold tracking-wider ${
+            isCrypto
+              ? 'bg-[#089981]/15 text-[#089981]'
+              : 'bg-amber-500/10 text-amber-500'
+          }`}
+        >
+          {isCrypto ? 'LIVE' : 'DELAYED'}
+        </span>
       </span>
 
       {stats.map((s) => (

@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react'
 import { useChartStore } from '@/store/chartStore'
+import { isCryptoSymbol } from '@/lib/market/config'
 import { runStrategyBacktest } from '@/lib/indicators/backtester'
 import clsx from 'clsx'
 import toast from 'react-hot-toast'
@@ -337,8 +338,12 @@ export default function TVBottomDock() {
         </div>
 
         <div className="flex items-center gap-2 text-[#787b86] text-[11px] font-mono">
-          <span>BINANCE LIVE</span>
-          <span className="w-1.5 h-1.5 rounded-full bg-[#089981]" />
+          <span>{isCryptoSymbol(symbol) ? 'BINANCE LIVE' : 'YAHOO DELAYED'}</span>
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              isCryptoSymbol(symbol) ? 'bg-[#089981]' : 'bg-amber-500'
+            }`}
+          />
         </div>
       </div>
     </div>

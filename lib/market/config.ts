@@ -1,0 +1,145 @@
+// ============================================================
+// Shared market-data configuration.
+//
+// Crypto  -> Binance public market data (real-time, no API key).
+// Others  -> Yahoo Finance (delayed feed, no API key).
+//
+// This module is imported by both the server route and the
+// browser data layer, so it must stay free of side effects.
+// ============================================================
+
+export type Candle = {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+  isClosed: boolean
+}
+
+/** Binance kline intervals. Our timeframe names already match. */
+export const BINANCE_INTERVALS: Record<string, string> = {
+  '1m': '1m',
+  '3m': '3m',
+  '5m': '5m',
+  '15m': '15m',
+  '30m': '30m',
+  '1h': '1h',
+  '2h': '2h',
+  '4h': '4h',
+  '6h': '6h',
+  '12h': '12h',
+  '1d': '1d',
+  '3d': '3d',
+  '1w': '1w',
+  '1M': '1M',
+}
+
+const CRYPTO_QUOTES = ['USDT', 'USDC', 'FDUSD', 'BUSD', 'TUSD', 'BTC', 'ETH', 'BNB']
+
+export function isCryptoSymbol(symbol: string): boolean {
+  const s = symbol.toUpperCase()
+  return CRYPTO_QUOTES.some((quote) => s.length > quote.length && s.endsWith(quote))
+}
+
+/** Map our internal symbols to Yahoo Finance tickers. */
+export const YAHOO_SYMBOLS: Record<string, string> = {
+  GOLD: 'GC=F',
+  XAUUSD: 'GC=F',
+  SILVER: 'SI=F',
+  XAGUSD: 'SI=F',
+  USOIL: 'CL=F',
+  WTI: 'CL=F',
+  BRENT: 'BZ=F',
+  NATGAS: 'NG=F',
+  EURUSD: 'EURUSD=X',
+  GBPUSD: 'GBPUSD=X',
+  USDJPY: 'USDJPY=X',
+  DXY: 'DX-Y.NYB',
+  USD: 'DX-Y.NYB',
+  AUDUSD: 'AUDUSD=X',
+  USDCAD: 'CAD=X',
+  USDCHF: 'CHF=X',
+  SPX: '^GSPC',
+  NDX: '^IXIC',
+  DJIA: '^DJI',
+  AAPL: 'AAPL',
+  NVDA: 'NVDA',
+  TSLA: 'TSLA',
+  MSFT: 'MSFT',
+  AMZN: 'AMZN',
+  GOOGL: 'GOOGL',
+  META: 'META',
+  BTCUSDT: 'BTC-USD',
+  ETHUSDT: 'ETH-USD',
+  SOLUSDT: 'SOL-USD',
+  BNBUSDT: 'BNB-USD',
+  XRPUSDT: 'XRP-USD',
+  DOGEUSDT: 'DOGE-USD',
+  ADAUSDT: 'ADA-USD',
+}
+
+export function resolveYahooSymbol(raw: string): string {
+  const s = raw.toUpperCase()
+  if (YAHOO_SYMBOLS[s]) return YAHOO_SYMBOLS[s]
+  if (s.endsWith('USDT')) return `${s.slice(0, -4)}-USD`
+  return s
+}
+
+export type YahooPlan = {
+  /** Native Yahoo interval to request. */
+  interval: string
+  /** Yahoo range window. */
+  range: string
+  /** When set, native candles are merged into buckets of this size. */
+  bucketMs?: number
+}
+
+const HOUR = 60 * 60 * 1000
+
+/**
+ * Yahoo has no 3m / 2h / 4h / 6h / 12h / 3d intervals, so we request the
+ * nearest native interval and aggregate it ourselves.
+ */
+export const YAHOO_PLANS: Record<string, YahooPlan> = {
+  '1m': { interval: '1m', range: '7d' },
+  '3m': { interval: '5m', range: '60d' },
+  '5m': { interval: '5m', range: '60d' },
+  '15m': { interval: '15m', range: '60d' },
+  '30m': { interval: '30m', range: '60d' },
+  '1h': { interval: '60m', range: '730d' },
+  '2h': { interval: '60m', range: '730d', bucketMs: 2 * HOUR },
+  '4h': { interval: '60m', range: '730d', bucketMs: 4 * HOUR },
+  '6h': { interval: '60m', range: '730d', bucketMs: 6 * HOUR },
+  '12h': { interval: '60m', range: '730d', bucketMs: 12 * HOUR },
+  '1d': { interval: '1d', range: '5y' },
+  '3d': { interval: '1d', range: '10y', bucketMs: 72 * HOUR },
+  '1w': { interval: '1wk', range: '10y' },
+  '1M': { interval: '1mo', range: '10y' },
+}
+
+/**
+ * Merge candles into fixed UTC buckets. Used to build the timeframes Yahoo
+ * does not provide natively.
+ */
+export function aggregateCandles<T extends Candle>(candles: T[], bucketMs: number): T[] {
+  const out: T[] = []
+
+  for (const candle of candles) {
+    const bucket = Math.floor(candle.time / bucketMs) * bucketMs
+    const last = out[out.length - 1]
+
+    if (!last || last.time !== bucket) {
+      out.push({ ...candle, time: bucket, isClosed: true })
+    } else {
+      last.high = Math.max(last.high, candle.high)
+      last.low = Math.min(last.low, candle.low)
+      last.close = candle.close
+      last.volume += candle.volume
+    }
+  }
+
+  if (out.length > 0) out[out.length - 1].isClosed = false
+  return out
+}

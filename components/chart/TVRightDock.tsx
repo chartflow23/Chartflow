@@ -18,6 +18,7 @@ import {
 import { useWatchlistStore } from '@/store/watchlistStore'
 import { useChartStore } from '@/store/chartStore'
 import { binanceWS, fetchTicker24h, GLOBAL_MARKETS, type OrderBook } from '@/lib/websocket/binance'
+import { isCryptoSymbol } from '@/lib/market/config'
 import { useRouter } from 'next/navigation'
 import SymbolIcon from '@/components/chart/SymbolIcon'
 import clsx from 'clsx'
@@ -106,7 +107,8 @@ export default function TVRightDock() {
   }, [updatePrice])
 
   useEffect(() => {
-    if (!isOpen || activeTab !== 'orderbook') return
+    setOrderBook(null)
+    if (!isOpen || activeTab !== 'orderbook' || !isCryptoSymbol(symbol)) return
     const unsub = binanceWS.subscribeOrderBook(symbol, (book) => setOrderBook(book))
     return () => unsub()
   }, [symbol, isOpen, activeTab])
@@ -267,7 +269,9 @@ export default function TVRightDock() {
 
                 {/* News Mini Card */}
                 <div className="bg-[#f8f9fd] rounded-lg p-2.5 border border-[#f0f3fa]">
-                  <div className="text-[10px] text-[#787b86] font-medium">Market Analysis · Live Feed</div>
+                  <div className="text-[10px] text-[#787b86] font-medium">
+                    Market Analysis · {isCryptoSymbol(symbol) ? 'Live Feed' : 'Delayed Feed'}
+                  </div>
                   <div className="text-[11px] font-medium text-[#131722] mt-0.5 leading-snug">
                     {symbol} institutional liquidity & depth indicators remain strong across global exchanges.
                   </div>
@@ -298,7 +302,11 @@ export default function TVRightDock() {
           {activeTab === 'orderbook' && (
             <div className="flex-1 flex flex-col p-3 overflow-hidden">
               <div className="text-xs font-semibold text-[#787b86] mb-2">Depth 20 Levels</div>
-              {orderBook ? (
+              {!isCryptoSymbol(symbol) ? (
+                <div className="flex-1 flex items-center justify-center text-center text-[#787b86] px-4 leading-relaxed">
+                  Live order book is available for crypto pairs only.
+                </div>
+              ) : orderBook ? (
                 <div className="flex-1 flex flex-col justify-between overflow-y-auto text-[11px] tabular-nums font-mono">
                   {/* Asks */}
                   <div className="space-y-0.5">

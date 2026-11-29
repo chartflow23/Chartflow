@@ -11,8 +11,10 @@ export type DrawingTool =
   | 'horizontal_line' | 'vertical_line' | 'cross_line'
   | 'parallel_channel'
   | 'rectangle' | 'ellipse' | 'triangle'
-  | 'fibonacci_retracement' | 'fibonacci_extension'
-  | 'pitchfork' | 'gann_fan'
+  | 'fibonacci_retracement' | 'fibonacci_extension' | 'trend_based_fib_extension'
+  | 'fib_channel' | 'fib_time_zone' | 'fib_resistance_fan' | 'trend_based_fib_time'
+  | 'fib_circles' | 'fib_spiral' | 'fib_resistance_arcs' | 'fib_wedge'
+  | 'pitchfork' | 'gann_fan' | 'gann_box' | 'gann_square_fixed' | 'gann_square'
   | 'long_position' | 'short_position'
   | 'text' | 'arrow' | 'callout'
   | 'measure' | 'price_range' | 'date_range'
@@ -35,6 +37,8 @@ export type ChartDrawing = {
   tool: DrawingTool
   p1: { time: number; price: number }
   p2: { time: number; price: number }
+  /** Third anchor for trend-based Fibonacci tools. */
+  p3?: { time: number; price: number }
   color: string
   lineWidth?: number
   lineStyle?: 'solid' | 'dashed' | 'dotted'
@@ -44,6 +48,36 @@ export type ChartDrawing = {
   /** Fibonacci retracement levels (fractions between p1 and p2). */
   fibLevels?: number[]
   fibShowLabels?: boolean
+  /** 'both' = percent + price (TradingView default), 'percent', 'price'. */
+  fibLabelFormat?: 'both' | 'percent' | 'price'
+  fibLineStyle?: 'solid' | 'dashed' | 'dotted'
+  fibFontSize?: number
+  /** Per-level colour overrides keyed by the ratio (e.g. "0.618"). */
+  fibColors?: Record<string, string>
+}
+
+/** The 24 retracement/extension ratios offered by the Fibonacci dialog. */
+export const FIBONACCI_PRESETS = [
+  -0.618, -0.382, -0.236, 0, 0.095, 0.146, 0.236, 0.382,
+  0.5, 0.618, 0.705, 0.786, 0.886, 1, 1.146, 1.272,
+  1.382, 1.5, 1.618, 1.786, 2, 2.236, 2.618, 3.618,
+]
+
+/** Default visible levels of a Fibonacci retracement drawing. */
+export const FIBONACCI_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
+
+/** Retracement + projection levels used by Fibonacci extension (low → high). */
+export const FIBONACCI_EXTENSION_LEVELS = [
+  0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.382, 1.618, 2, 2.618,
+]
+
+export function fibColorFor(level: number, index: number): string {
+  const i = FIBONACCI_PRESETS.indexOf(level)
+  const palette = [
+    '#787b86', '#f23645', '#ff7b1c', '#089981', '#2962ff', '#8957e5',
+    '#787b86', '#f23645', '#ff7b1c', '#089981', '#2962ff', '#8957e5',
+  ]
+  return palette[(i >= 0 ? i : index) % palette.length]
 }
 
 export type BacktestTrade = {
@@ -111,6 +145,8 @@ type ChartState = {
   drawingsHidden: boolean
   activeIndicators: ActiveIndicator[]
   drawings: ChartDrawing[]
+  /** Undo history: last drawing removed for each symbol, with its original index. */
+  redoStack: { symbol: string; drawing: ChartDrawing; index: number }[]
   selectedDrawingId: string | null
   backtestResult: BacktestResult | null
   savedStrategies: SavedStrategy[]
@@ -153,6 +189,7 @@ type ChartState = {
   duplicateDrawing: (id: string) => void
   setSelectedDrawingId: (id: string | null) => void
   undoDrawing: (symbol: string) => void
+  redoDrawing: (symbol: string) => void
   clearDrawings: (symbol: string) => void
 
   setBacktestResult: (result: BacktestResult | null) => void
@@ -247,6 +284,7 @@ export const useChartStore = create<ChartState>()(
         drawingsHidden: false,
         activeIndicators: DEFAULT_INDICATORS,
         drawings: [],
+        redoStack: [],
         selectedDrawingId: null,
         backtestResult: null,
         savedStrategies: DEFAULT_STRATEGIES,
@@ -327,6 +365,7 @@ export const useChartStore = create<ChartState>()(
           const newId = `draw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
           set((state) => ({
             drawings: [...state.drawings, { ...drawing, id: newId }],
+            redoStack: [],
             selectedDrawingId: newId,
           }))
           return newId
@@ -340,6 +379,7 @@ export const useChartStore = create<ChartState>()(
         removeDrawing: (id) =>
           set((state) => ({
             drawings: state.drawings.filter((d) => d.id !== id),
+            redoStack: [],
             selectedDrawingId: state.selectedDrawingId === id ? null : state.selectedDrawingId,
           })),
 
@@ -349,14 +389,18 @@ export const useChartStore = create<ChartState>()(
             if (!target) return state
             const newId = `draw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
             const priceOffset = (target.p2.price - target.p1.price) * 0.1 || target.p1.price * 0.005
-            const clone = {
+            const clone: ChartDrawing = {
               ...target,
               id: newId,
               p1: { ...target.p1, price: target.p1.price + priceOffset },
               p2: { ...target.p2, price: target.p2.price + priceOffset },
+              ...(target.p3
+                ? { p3: { ...target.p3, price: target.p3.price + priceOffset } }
+                : {}),
             }
             return {
               drawings: [...state.drawings, clone],
+              redoStack: [],
               selectedDrawingId: newId,
             }
           }),
@@ -371,13 +415,30 @@ export const useChartStore = create<ChartState>()(
             const removed = state.drawings[targetIdx]
             return {
               drawings: state.drawings.filter((_, i) => i !== targetIdx),
+              redoStack: [...state.redoStack, { symbol, drawing: removed, index: targetIdx }],
               selectedDrawingId: state.selectedDrawingId === removed.id ? null : state.selectedDrawingId,
+            }
+          }),
+
+        redoDrawing: (symbol) =>
+          set((state) => {
+            const stackIdx = [...state.redoStack].reverse().findIndex((e) => e.symbol === symbol)
+            if (stackIdx === -1) return state
+            const entryIndex = state.redoStack.length - 1 - stackIdx
+            const entry = state.redoStack[entryIndex]
+            const drawings = [...state.drawings]
+            drawings.splice(Math.min(entry.index, drawings.length), 0, entry.drawing)
+            return {
+              drawings,
+              redoStack: state.redoStack.filter((_, i) => i !== entryIndex),
+              selectedDrawingId: entry.drawing.id,
             }
           }),
 
         clearDrawings: (symbol) =>
           set((state) => ({
             drawings: state.drawings.filter((d) => d.symbol !== symbol),
+            redoStack: state.redoStack.filter((e) => e.symbol !== symbol),
             selectedDrawingId: null,
           })),
 
@@ -410,12 +471,14 @@ export const useChartStore = create<ChartState>()(
               layout.indicators.length > 0 ? layout.indicators : state.activeIndicators,
             timeframe: layout.timeframe,
             chartType: layout.chartType,
+            redoStack: [],
             selectedDrawingId: null,
           })),
 
         resetUserData: () =>
           set({
             drawings: [],
+            redoStack: [],
             selectedDrawingId: null,
             activeIndicators: DEFAULT_INDICATORS,
             backtestResult: null,

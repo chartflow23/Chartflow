@@ -65,6 +65,7 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
     layoutMode,
     setLayoutMode,
     undoDrawing,
+    redoDrawing,
   } = useChartStore()
 
   const { user, requireAuth } = useAuth()
@@ -219,8 +220,9 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
           <Undo2 className="w-4 h-4" />
         </button>
         <button
-          title="Redo"
-          className="hidden lg:flex w-7 h-7 rounded items-center justify-center text-[#b2b5be] hover:text-[#131722] hover:bg-[#f0f3fa]"
+          onClick={() => redoDrawing(symbol)}
+          title="Redo (Ctrl+Shift+Z)"
+          className="hidden lg:flex w-7 h-7 rounded items-center justify-center text-[#5d606b] hover:text-[#131722] hover:bg-[#f0f3fa]"
         >
           <Redo2 className="w-4 h-4" />
         </button>

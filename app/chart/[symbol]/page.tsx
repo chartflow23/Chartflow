@@ -34,6 +34,7 @@ export default function ChartPage() {
     setActiveTool,
     setTimeframe,
     undoDrawing,
+    redoDrawing,
     removeDrawing,
     selectedDrawingId,
     setSelectedDrawingId,
@@ -57,7 +58,11 @@ export default function ChartPage() {
         setShowSearch(true)
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
-        undoDrawing(symbol)
+        if (e.shiftKey) redoDrawing(symbol)
+        else undoDrawing(symbol)
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault()
+        redoDrawing(symbol)
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedDrawingId) {
           e.preventDefault()
@@ -76,7 +81,7 @@ export default function ChartPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [setActiveTool, setTimeframe, undoDrawing, removeDrawing, selectedDrawingId, setSelectedDrawingId, symbol])
+  }, [setActiveTool, setTimeframe, undoDrawing, redoDrawing, removeDrawing, selectedDrawingId, setSelectedDrawingId, symbol])
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-white text-[#131722] select-none">

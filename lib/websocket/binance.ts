@@ -48,19 +48,32 @@ export type MarketAsset = {
 }
 
 export const GLOBAL_MARKETS: Record<string, MarketAsset> = {
-  // Commodities / Futures
+  // Commodities / Spot & Futures
+  XAUUSD: {
+    symbol: 'XAUUSD',
+    name: 'Gold Spot / US Dollar',
+    category: 'forex',
+    basePrice: 3666.00,
+    priceDecimals: 2,
+    changePercent24h: 0.38,
+    volume24h: 185000,
+    high24h: 3704.50,
+    low24h: 3655.70,
+    description: 'Spot Gold (XAU/USD) — Real-Time Spot Price matching TradingView',
+    exchange: 'OANDA / SPOT',
+  },
   GOLD: {
     symbol: 'GOLD',
-    name: 'Gold Spot / US Dollar',
+    name: 'Gold Futures (COMEX)',
     category: 'futures',
-    basePrice: 3665.00,
+    basePrice: 3690.00,
     priceDecimals: 2,
-    changePercent24h: 2.82,
-    volume24h: 384000,
-    high24h: 3712.80,
-    low24h: 3578.80,
-    description: 'Gold Ounce Spot (XAU/USD) — OANDA live feed when configured',
-    exchange: 'OANDA / COMEX',
+    changePercent24h: 0.57,
+    volume24h: 23000,
+    high24h: 3731.30,
+    low24h: 3675.70,
+    description: 'COMEX Gold Futures Continuous Contract (GC=F)',
+    exchange: 'COMEX',
   },
   SILVER: {
     symbol: 'SILVER',
@@ -305,7 +318,7 @@ export const GLOBAL_MARKETS: Record<string, MarketAsset> = {
 // ---- Public market-data API ----
 // The live feed lives in ./feed so this module stays free of side effects
 // and can be imported by both server and client code.
-export { binanceWS, fetchKlines, fetchTicker24h, fetchAllTickers } from './feed'
+export { binanceWS, fetchKlines, fetchMarketBundle, fetchTicker24h, fetchAllTickers } from './feed'
 
 const SEARCH_REST = 'https://data-api.binance.vision/api/v3'
 

@@ -875,6 +875,9 @@ video {
 .w-3\.5 {
   width: 0.875rem;
 }
+.w-32 {
+  width: 8rem;
+}
 .w-36 {
   width: 9rem;
 }
@@ -973,6 +976,9 @@ video {
 }
 .max-w-\[90px\] {
   max-width: 90px;
+}
+.max-w-\[calc\(100\%-7rem\)\] {
+  max-width: calc(100% - 7rem);
 }
 .max-w-lg {
   max-width: 32rem;
@@ -2584,6 +2590,14 @@ html, body {
 .selection\:bg-\[\#ff5e3a\]\/30::selection {
   background-color: rgb(255 94 58 / 0.3);
 }
+.placeholder\:text-\[\#9598a1\]::-moz-placeholder {
+  --tw-text-opacity: 1;
+  color: rgb(149 152 161 / var(--tw-text-opacity, 1));
+}
+.placeholder\:text-\[\#9598a1\]::placeholder {
+  --tw-text-opacity: 1;
+  color: rgb(149 152 161 / var(--tw-text-opacity, 1));
+}
 .placeholder\:text-\[\#9ba1b0\]::-moz-placeholder {
   --tw-text-opacity: 1;
   color: rgb(155 161 176 / var(--tw-text-opacity, 1));
@@ -2591,6 +2605,10 @@ html, body {
 .placeholder\:text-\[\#9ba1b0\]::placeholder {
   --tw-text-opacity: 1;
   color: rgb(155 161 176 / var(--tw-text-opacity, 1));
+}
+.focus-within\:border-\[\#2962ff\]:focus-within {
+  --tw-border-opacity: 1;
+  border-color: rgb(41 98 255 / var(--tw-border-opacity, 1));
 }
 .hover\:scale-125:hover {
   --tw-scale-x: 1.25;
@@ -2806,6 +2824,10 @@ html, body {
 
   .sm\:h-20 {
     height: 5rem;
+  }
+
+  .sm\:w-40 {
+    width: 10rem;
   }
 
   .sm\:w-56 {

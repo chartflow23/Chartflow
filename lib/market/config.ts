@@ -44,9 +44,8 @@ export function isCryptoSymbol(symbol: string): boolean {
   return CRYPTO_QUOTES.some((quote) => s.length > quote.length && s.endsWith(quote))
 }
 
-// ── OANDA (real-time metals/forex, needs an API token) ───────
+// ── OANDA / Spot Metals (real-time metals/forex) ─────────────
 export const OANDA_SYMBOLS: Record<string, string> = {
-  GOLD: 'XAU_USD',
   XAUUSD: 'XAU_USD',
   XAUSD: 'XAU_USD',
   SILVER: 'XAG_USD',
@@ -59,6 +58,12 @@ export function resolveOandaSymbol(raw: string): string | null {
 
 export function isOandaSymbol(symbol: string): boolean {
   return Boolean(resolveOandaSymbol(symbol))
+}
+
+export const SPOT_GOLD_SYMBOLS = new Set(['XAUUSD', 'XAUSD'])
+
+export function isSpotGoldSymbol(symbol: string): boolean {
+  return SPOT_GOLD_SYMBOLS.has(symbol.toUpperCase())
 }
 
 const MINUTE = 60_000
@@ -154,6 +159,66 @@ export type YahooPlan = {
 }
 
 const HOUR = 60 * 60 * 1000
+
+/**
+ * Exact TradingView symbol mappings so charts match TradingView OHLCV
+ * candlesticks directly (e.g. OANDA:XAUUSD for Spot Gold vs COMEX:GC1! for Futures).
+ */
+export const TRADINGVIEW_SYMBOLS: Record<string, string> = {
+  XAUUSD: 'OANDA:XAUUSD',
+  XAUSD: 'OANDA:XAUUSD',
+  GOLD: 'COMEX:GC1!',
+  XAGUSD: 'OANDA:XAGUSD',
+  SILVER: 'COMEX:SI1!',
+  USOIL: 'TVC:USOIL',
+  WTI: 'TVC:USOIL',
+  BRENT: 'TVC:UKOIL',
+  NATGAS: 'NYMEX:NG1!',
+  EURUSD: 'OANDA:EURUSD',
+  GBPUSD: 'OANDA:GBPUSD',
+  USDJPY: 'OANDA:USDJPY',
+  AUDUSD: 'OANDA:AUDUSD',
+  USDCAD: 'OANDA:USDCAD',
+  USDCHF: 'OANDA:USDCHF',
+  DXY: 'TVC:DXY',
+  USD: 'TVC:DXY',
+  SPX: 'SP:SPX',
+  NDX: 'NASDAQ:NDX',
+  DJIA: 'DJ:DJI',
+  AAPL: 'NASDAQ:AAPL',
+  NVDA: 'NASDAQ:NVDA',
+  TSLA: 'NASDAQ:TSLA',
+  MSFT: 'NASDAQ:MSFT',
+  AMZN: 'NASDAQ:AMZN',
+  GOOGL: 'NASDAQ:GOOGL',
+  META: 'NASDAQ:META',
+}
+
+export function resolveTradingViewSymbol(raw: string): string | null {
+  return TRADINGVIEW_SYMBOLS[raw.toUpperCase()] ?? null
+}
+
+export type TradingViewPlan = {
+  resolution: string
+  bucketMs?: number
+}
+
+export const TRADINGVIEW_RESOLUTIONS: Record<string, TradingViewPlan> = {
+  '1m': { resolution: '1' },
+  '3m': { resolution: '3' },
+  '5m': { resolution: '5' },
+  '15m': { resolution: '15' },
+  '30m': { resolution: '30' },
+  '1h': { resolution: '60' },
+  '2h': { resolution: '120' },
+  '4h': { resolution: '240' },
+  '6h': { resolution: '120', bucketMs: 6 * HOUR },
+  '12h': { resolution: '240', bucketMs: 12 * HOUR },
+  '1d': { resolution: '1D' },
+  '3d': { resolution: '1D', bucketMs: 72 * HOUR },
+  '1w': { resolution: '1W' },
+  '1M': { resolution: '1M' },
+}
 
 /**
  * Yahoo has no 3m / 2h / 4h / 6h / 12h / 3d intervals, so we request the

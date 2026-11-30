@@ -39,8 +39,8 @@ const MARKET_SECTIONS = [
   },
   {
     id: 'futures',
-    name: 'FUTURES',
-    symbols: ['USOIL', 'GOLD', 'SILVER', 'BRENT'],
+    name: 'GOLD & FUTURES',
+    symbols: ['XAUUSD', 'GOLD', 'USOIL', 'SILVER', 'BRENT'],
   },
   {
     id: 'forex',
@@ -174,11 +174,14 @@ export default function TVRightDock() {
     const unsubs: (() => void)[] = []
     const allSymbols = MARKET_SECTIONS.flatMap((sec) => sec.symbols)
 
-    allSymbols.forEach(async (sym) => {
-      try {
-        const t = await fetchTicker24h(sym)
-        updatePrice(sym, t)
-      } catch {}
+    allSymbols.forEach((sym) => {
+      // Crypto uses WebSocket miniTicker; seed initial 24h snapshot once.
+      // Non-crypto symbols use REST polling which fires immediately inside subscribeTicker.
+      if (isCryptoSymbol(sym)) {
+        fetchTicker24h(sym)
+          .then((t) => updatePrice(sym, t))
+          .catch(() => {})
+      }
 
       const unsub = binanceWS.subscribeTicker(sym, (ticker) => {
         updatePrice(sym, ticker)

@@ -8,8 +8,9 @@ import SymbolIcon from '@/components/chart/SymbolIcon'
 import clsx from 'clsx'
 
 const SYMBOL_NAMES: Record<string, string> = {
-  GOLD: 'Gold Spot / US Dollar (XAU/USD)',
-  SILVER: 'Silver Spot / US Dollar (XAG/USD)',
+  XAUUSD: 'Gold Spot / US Dollar (TradingView Spot)',
+  GOLD: 'Gold Futures (COMEX GC=F)',
+  SILVER: 'Silver Futures / US Dollar (COMEX)',
   USOIL: 'Crude Oil WTI (NYMEX)',
   BRENT: 'Brent Crude Oil (ICE)',
   NATGAS: 'Henry Hub Natural Gas',
@@ -44,9 +45,9 @@ const SYMBOL_NAMES: Record<string, string> = {
 }
 
 const CATEGORIES: Record<string, string[]> = {
-  All: ['GOLD', 'USOIL', 'SILVER', 'EURUSD', 'GBPUSD', 'USDJPY', 'DXY', 'SPX', 'AAPL', 'NVDA', 'TSLA', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
-  'Futures & Gold': ['GOLD', 'SILVER', 'USOIL', 'BRENT', 'NATGAS'],
-  'Forex & Dollar': ['EURUSD', 'GBPUSD', 'USDJPY', 'DXY', 'AUDUSD'],
+  All: ['XAUUSD', 'GOLD', 'USOIL', 'SILVER', 'EURUSD', 'GBPUSD', 'USDJPY', 'DXY', 'SPX', 'AAPL', 'NVDA', 'TSLA', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+  'Futures & Gold': ['XAUUSD', 'GOLD', 'SILVER', 'USOIL', 'BRENT', 'NATGAS'],
+  'Forex & Dollar': ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'DXY', 'AUDUSD'],
   Stocks: ['SPX', 'NDX', 'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOGL', 'META'],
   Crypto: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'NEARUSDT', 'PEPEUSDT'],
 }

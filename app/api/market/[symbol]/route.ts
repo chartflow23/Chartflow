@@ -3,10 +3,13 @@ import {
   BINANCE_INTERVALS,
   YAHOO_PLANS,
   OANDA_GRANULARITIES,
+  TRADINGVIEW_RESOLUTIONS,
   aggregateCandles,
   isCryptoSymbol,
   isOandaSymbol,
+  isSpotGoldSymbol,
   resolveOandaSymbol,
+  resolveTradingViewSymbol,
   resolveYahooSymbol,
   type Candle,
   type YahooPlan,
@@ -14,6 +17,11 @@ import {
 
 const BINANCE_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com']
 const YAHOO_HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com']
+const SWISSQUOTE_XAU_URL =
+  'https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD'
+const TRADINGVIEW_SCAN_URL = 'https://scanner.tradingview.com/global/scan'
+const TRADINGVIEW_WS_URL = 'wss://data.tradingview.com/socket.io/websocket'
+const UPSTREAM_TIMEOUT_MS = 8_000
 
 // OANDA v20. Only a Personal Access Token is needed for market data —
 // an account ID is not required for candles/pricing endpoints.
@@ -51,8 +59,11 @@ const BAR_MS: Record<string, number> = {
  */
 function marketIsClosed(symbol: string, timeframe: string, asOf?: number): boolean {
   if (isCryptoSymbol(symbol)) return false
-  const day = new Date().getUTCDay()
-  if (day === 0 || day === 6) return true
+  const now = new Date()
+  const day = now.getUTCDay()
+  const utcHour = now.getUTCHours()
+  // Saturday all day, or Sunday before 22:00 UTC (FX/Gold/Futures Sydney open)
+  if (day === 6 || (day === 0 && utcHour < 22)) return true
   if (!asOf || !Number.isFinite(asOf)) return false
   const bar = BAR_MS[timeframe] ?? 3_600_000
   return Date.now() - asOf > Math.max(bar * 2.5, 2 * 3_600_000)
@@ -82,6 +93,25 @@ async function withYahooSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const TV_MAX_CONCURRENT = 4
+let tvActive = 0
+const tvWaiters: Array<() => void> = []
+
+async function withTvSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (tvActive >= TV_MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => tvWaiters.push(resolve))
+  }
+
+  tvActive++
+  try {
+    return await fn()
+  } finally {
+    tvActive--
+    const next = tvWaiters.shift()
+    if (next) next()
+  }
+}
+
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
@@ -102,6 +132,7 @@ async function getJson(url: string): Promise<any> {
     // Large Yahoo payloads exceed Next's 2 MB data-cache limit, so we
     // bypass it and use the small in-memory cache in GET() instead.
     cache: 'no-store',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   })
   if (!res.ok) throw new Error(`Upstream ${res.status}`)
   return res.json()
@@ -274,9 +305,13 @@ async function oandaPayload(
   async function getCandles(granularity: string, count: number): Promise<any[]> {
     const url =
       `${OANDA_HOST}/v3/instruments/${instrument}/candles` +
-      `?granularity=${granularity}&count=${count}&priceMode=M`
+      `?granularity=${granularity}&count=${count}&price=M`
 
-    const res = await fetch(url, { headers, cache: 'no-store' })
+    const res = await fetch(url, {
+      headers,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    })
     if (!res.ok) throw new Error(`OANDA ${res.status}`)
     const json = await res.json()
     if (!Array.isArray(json?.candles) || json.candles.length === 0) {
@@ -290,14 +325,14 @@ async function oandaPayload(
   // One small H1 request gives us a genuine 24h change/high/low/volume.
   const dayCandles = await getCandles('H1', 24)
 
-  let raw = tickerOnly ? [] : await getCandles(plan.granularity, limit)
+  const raw = tickerOnly ? [] : await getCandles(plan.granularity, limit)
 
   let klines: Candle[] = raw.map((c: any, i: number) => ({
     time: Date.parse(c.time),
-    open: Number(c.open),
-    high: Number(c.high),
-    low: Number(c.low),
-    close: Number(c.close),
+    open: Number(c.mid?.o ?? c.open),
+    high: Number(c.mid?.h ?? c.high),
+    low: Number(c.mid?.l ?? c.low),
+    close: Number(c.mid?.c ?? c.close),
     volume: Number(c.volume || 0),
     isClosed: c.complete === true && i < raw.length - 1,
   }))
@@ -305,8 +340,10 @@ async function oandaPayload(
   if (plan.bucketMs) klines = aggregateCandles(klines, plan.bucketMs)
   if (klines.length > limit) klines = klines.slice(-limit)
 
-  const price = Number(dayCandles[dayCandles.length - 1].close)
-  const open24 = Number(dayCandles[0].open)
+  const lastDay = dayCandles[dayCandles.length - 1]
+  const firstDay = dayCandles[0]
+  const price = Number(lastDay.mid?.c ?? lastDay.close)
+  const open24 = Number(firstDay.mid?.o ?? firstDay.open)
   const change = price - open24
   const changePercent = open24 ? (change / open24) * 100 : 0
 
@@ -315,8 +352,8 @@ async function oandaPayload(
     price,
     change,
     changePercent,
-    high24h: Math.max(...dayCandles.map((c: any) => Number(c.high))),
-    low24h: Math.min(...dayCandles.map((c: any) => Number(c.low))),
+    high24h: Math.max(...dayCandles.map((c: any) => Number(c.mid?.h ?? c.high))),
+    low24h: Math.min(...dayCandles.map((c: any) => Number(c.mid?.l ?? c.low))),
     volume24h: dayCandles.reduce((sum: number, c: any) => sum + Number(c.volume || 0), 0),
     open24h: open24,
   }
@@ -324,14 +361,391 @@ async function oandaPayload(
   return {
     klines,
     ticker,
-    asOf: Date.parse(dayCandles[dayCandles.length - 1].time),
+    asOf: Date.parse(lastDay.time),
     source: 'oanda' as const,
     live: true,
     delayed: false,
   }
 }
 
-/** Yahoo Finance — delayed feed for forex, indices, commodities and stocks. */
+type SpotQuoteSnapshot = {
+  price: number
+  asOf: number
+  open24h?: number
+  high24h?: number
+  low24h?: number
+  volume24h?: number
+  prevClose?: number
+  change?: number
+  changePercent?: number
+}
+
+async function fetchSwissquoteXau(): Promise<{ price: number; asOf: number } | null> {
+  const res = await fetch(SWISSQUOTE_XAU_URL, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  })
+  if (!res.ok) return null
+  const json = await res.json()
+  const first = Array.isArray(json) ? json[0] : null
+  const profiles: any[] = Array.isArray(first?.spreadProfilePrices) ? first.spreadProfilePrices : []
+  const chosen =
+    profiles.find((p) => p.spreadProfile === 'elite') ||
+    profiles.find((p) => p.spreadProfile === 'prime') ||
+    profiles[0]
+  if (!chosen) return null
+  const bid = Number(chosen.bid)
+  const ask = Number(chosen.ask)
+  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0) return null
+  const mid = (bid + ask) / 2
+  const ts = Number(first?.ts)
+  return {
+    price: Number(mid.toFixed(2)),
+    asOf: Number.isFinite(ts) && ts > 0 ? ts : Date.now(),
+  }
+}
+
+async function fetchTradingViewTicker(tvSymbol: string): Promise<SpotQuoteSnapshot | null> {
+  const res = await fetch(TRADINGVIEW_SCAN_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': BROWSER_UA,
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      symbols: { tickers: [tvSymbol], query: { types: [] } },
+      columns: ['close', 'change', 'change_abs', 'high', 'low', 'open', 'volume'],
+    }),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  })
+  if (!res.ok) return null
+  const json = await res.json()
+  const row = json?.data?.[0]?.d
+  if (!Array.isArray(row)) return null
+
+  const close = Number(row[0])
+  if (!Number.isFinite(close) || close <= 0) return null
+
+  const changePercent = Number(row[1])
+  const changeAbs = Number(row[2])
+  const high = Number(row[3])
+  const low = Number(row[4])
+  const open = Number(row[5])
+  const volume = Number(row[6])
+  const prevClose = Number.isFinite(changeAbs) ? close - changeAbs : undefined
+
+  return {
+    price: close,
+    asOf: Date.now(),
+    open24h: Number.isFinite(open) && open > 0 ? open : undefined,
+    high24h: Number.isFinite(high) && high > 0 ? high : undefined,
+    low24h: Number.isFinite(low) && low > 0 ? low : undefined,
+    volume24h: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    prevClose: prevClose && prevClose > 0 ? prevClose : undefined,
+    change: Number.isFinite(changeAbs) ? changeAbs : undefined,
+    changePercent: Number.isFinite(changePercent) ? changePercent : undefined,
+  }
+}
+
+async function fetchTradingViewBars(
+  tvSymbol: string,
+  resolution: string,
+  count: number
+): Promise<Candle[]> {
+  return withTvSlot(
+    () =>
+      new Promise<Candle[]>((resolve, reject) => {
+        const ws = new (WebSocket as any)(TRADINGVIEW_WS_URL, {
+          headers: {
+            Origin: 'https://www.tradingview.com',
+            'User-Agent': BROWSER_UA,
+          },
+        }) as WebSocket
+
+        const session = `cs_${Math.random().toString(36).slice(2, 12)}`
+        const send = (m: string, p: any[]) => {
+          const body = JSON.stringify({ m, p })
+          ws.send(`~m~${body.length}~m~${body}`)
+        }
+
+        let settled = false
+        const bars: Candle[] = []
+        const finish = (err?: Error) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          try {
+            ws.close()
+          } catch {}
+          if (err) reject(err)
+          else resolve(bars)
+        }
+
+        const timer = setTimeout(() => {
+          if (bars.length > 0) finish()
+          else finish(new Error(`TradingView WS timeout for ${tvSymbol}`))
+        }, UPSTREAM_TIMEOUT_MS)
+
+        ws.onopen = () => {
+          send('set_auth_token', ['unauthorized_user_token'])
+          send('chart_create_session', [session, ''])
+          send('resolve_symbol', [
+            session,
+            'sds_sym_1',
+            `={"adjustment":"splits","symbol":"${tvSymbol}"}`,
+          ])
+          send('create_series', [session, 'sds_1', 's1', 'sds_sym_1', resolution, count])
+        }
+
+        ws.onmessage = (ev) => {
+          const raw = String(ev.data)
+          let idx = 0
+          while (idx < raw.length) {
+            if (!raw.startsWith('~m~', idx)) break
+            const nextM = raw.indexOf('~m~', idx + 3)
+            if (nextM === -1) break
+            const len = parseInt(raw.slice(idx + 3, nextM), 10)
+            const start = nextM + 3
+            const msg = raw.slice(start, start + len)
+            idx = start + len
+
+            if (msg.startsWith('~h~')) {
+              try {
+                ws.send(`~m~${msg.length}~m~${msg}`)
+              } catch {}
+              continue
+            }
+
+            try {
+              const parsed = JSON.parse(msg)
+              if (parsed.m === 'timescale_update') {
+                const s = parsed.p?.[1]?.sds_1?.s
+                if (Array.isArray(s)) {
+                  for (const item of s) {
+                    const v = item?.v
+                    if (!Array.isArray(v) || v.length < 5) continue
+                    const t = Number(v[0]) * 1000
+                    const o = Number(v[1])
+                    const h = Number(v[2])
+                    const l = Number(v[3])
+                    const c = Number(v[4])
+                    const vol = Number(v[5] || 0)
+                    if (!Number.isFinite(t) || !Number.isFinite(c)) continue
+                    bars.push({
+                      time: t,
+                      open: o,
+                      high: h,
+                      low: l,
+                      close: c,
+                      volume: vol,
+                      isClosed: true,
+                    })
+                  }
+                }
+              } else if (parsed.m === 'series_completed' && bars.length > 0) {
+                bars.sort((a, b) => a.time - b.time)
+                bars[bars.length - 1].isClosed = false
+                finish()
+                return
+              } else if (parsed.m === 'series_error' || parsed.m === 'symbol_error') {
+                finish(new Error(`TradingView series error for ${tvSymbol}`))
+                return
+              }
+            } catch {}
+          }
+        }
+
+        ws.onerror = () => {
+          finish(new Error(`TradingView WS error for ${tvSymbol}`))
+        }
+      })
+  )
+}
+
+/**
+ * Primary feed for XAUUSD Spot Gold and global non-crypto symbols:
+ * streams exact TradingView OHLCV candlesticks + live quotes so candles
+ * and prices match TradingView bar-for-bar without gaps.
+ */
+async function tradingViewPayload(
+  symbol: string,
+  timeframe: string,
+  limit: number,
+  tickerOnly: boolean
+): Promise<MarketPayload> {
+  const tvSymbol = resolveTradingViewSymbol(symbol)
+  if (!tvSymbol) throw new Error(`No TradingView mapping for ${symbol}`)
+
+  const tvPlan = TRADINGVIEW_RESOLUTIONS[timeframe] ?? TRADINGVIEW_RESOLUTIONS['1h']
+  const rawCount = tvPlan.bucketMs ? Math.min(3000, limit * 3) : limit
+
+  const [tvQuote, sq, rawBars] = await Promise.all([
+    fetchTradingViewTicker(tvSymbol).catch(() => null),
+    isSpotGoldSymbol(symbol) ? fetchSwissquoteXau().catch(() => null) : Promise.resolve(null),
+    tickerOnly ? Promise.resolve([] as Candle[]) : fetchTradingViewBars(tvSymbol, tvPlan.resolution, rawCount),
+  ])
+
+  let klines = rawBars
+  if (!tickerOnly) {
+    if (klines.length === 0) throw new Error(`No TradingView bars for ${tvSymbol}`)
+    if (tvPlan.bucketMs) {
+      klines = aggregateCandles(klines, tvPlan.bucketMs)
+    }
+    if (klines.length > limit) {
+      klines = klines.slice(-limit)
+    }
+  }
+
+  const now = Date.now()
+  const sqFresh = Boolean(sq && now - sq.asOf < 120_000)
+  const lastBar = klines[klines.length - 1]
+
+  // When TradingView chart bars are loaded, lastBar.close is already the live
+  // real-time OANDA:XAUUSD tick — keeping both candle and ticker 1:1 with TradingView.
+  const livePrice =
+    lastBar?.close ?? (isSpotGoldSymbol(symbol) && sqFresh && sq ? sq.price : tvQuote?.price ?? 0)
+
+  if (!livePrice || !Number.isFinite(livePrice)) {
+    throw new Error(`No live quote for ${tvSymbol}`)
+  }
+
+  const prevClose = tvQuote?.prevClose
+  const change =
+    prevClose && prevClose > 0
+      ? livePrice - prevClose
+      : tvQuote?.change ?? 0
+  const changePercent =
+    prevClose && prevClose > 0
+      ? (change / prevClose) * 100
+      : tvQuote?.changePercent ?? 0
+
+  const high24h = Math.max(tvQuote?.high24h ?? lastBar?.high ?? livePrice, livePrice)
+  const low24h = Math.min(tvQuote?.low24h ?? lastBar?.low ?? livePrice, livePrice)
+  const open24h = tvQuote?.open24h ?? lastBar?.open ?? livePrice
+  const volume24h = tvQuote?.volume24h ?? lastBar?.volume ?? 0
+
+  const asOf =
+    sqFresh && sq
+      ? sq.asOf
+      : lastBar && livePriceBelongsToBar(timeframe, lastBar.time, now)
+      ? Math.max(lastBar.time, now - 5_000)
+      : lastBar?.time ?? tvQuote?.asOf ?? now
+
+  const ticker: Ticker = {
+    symbol,
+    price: livePrice,
+    change: Number(change.toFixed(5)),
+    changePercent: Number(changePercent.toFixed(2)),
+    high24h,
+    low24h,
+    volume24h,
+    open24h,
+  }
+
+  return {
+    klines,
+    ticker,
+    asOf,
+    source: isSpotGoldSymbol(symbol) ? 'oanda-spot' : 'tradingview',
+    live: true,
+    delayed: false,
+  }
+}
+
+/**
+ * Spot Gold (XAUUSD) fallback if TradingView WS is unreachable.
+ */
+async function spotGoldPayload(
+  symbol: string,
+  timeframe: string,
+  limit: number,
+  tickerOnly: boolean
+) {
+  const [sq, tv, yahoo] = await Promise.all([
+    fetchSwissquoteXau().catch(() => null),
+    fetchTradingViewTicker('OANDA:XAUUSD').catch(() => null),
+    tickerOnly
+      ? Promise.resolve(null)
+      : yahooPayload('GOLD', timeframe, limit, false).catch(() => null),
+  ])
+
+  const now = Date.now()
+  const sqFresh = Boolean(sq && now - sq.asOf < 120_000)
+
+  const spotPrice =
+    sqFresh && sq ? sq.price : tv?.price ?? sq?.price ?? yahoo?.ticker?.price ?? 0
+
+  if (!spotPrice || !Number.isFinite(spotPrice)) {
+    throw new Error('Spot Gold (XAUUSD) feed unavailable')
+  }
+
+  const asOf = sqFresh && sq ? sq.asOf : tv?.asOf ?? sq?.asOf ?? yahoo?.asOf ?? now
+
+  let klines: Candle[] = []
+  if (!tickerOnly && yahoo && Array.isArray(yahoo.klines) && yahoo.klines.length > 0) {
+    const futuresRef = yahoo.ticker.price || yahoo.klines[yahoo.klines.length - 1].close
+    const ratio = futuresRef > 0 ? spotPrice / futuresRef : 1
+
+    klines = yahoo.klines.map((c) => ({
+      time: c.time,
+      open: Number((c.open * ratio).toFixed(2)),
+      high: Number((c.high * ratio).toFixed(2)),
+      low: Number((c.low * ratio).toFixed(2)),
+      close: Number((c.close * ratio).toFixed(2)),
+      volume: c.volume,
+      isClosed: c.isClosed,
+    }))
+
+    const lastBar = klines[klines.length - 1]
+    if (lastBar && livePriceBelongsToBar(timeframe, lastBar.time, asOf)) {
+      lastBar.close = Number(spotPrice.toFixed(2))
+      lastBar.high = Number(Math.max(lastBar.high, spotPrice).toFixed(2))
+      lastBar.low = Number(Math.min(lastBar.low, spotPrice).toFixed(2))
+    }
+  }
+
+  const prevClose = tv?.prevClose
+  const change =
+    prevClose && prevClose > 0
+      ? Number((spotPrice - prevClose).toFixed(2))
+      : tv?.change ?? yahoo?.ticker?.change ?? 0
+  const changePercent =
+    prevClose && prevClose > 0
+      ? Number(((change / prevClose) * 100).toFixed(2))
+      : tv?.changePercent ?? yahoo?.ticker?.changePercent ?? 0
+
+  const highBase = tv?.high24h ?? yahoo?.ticker?.high24h ?? spotPrice
+  const lowBase = tv?.low24h ?? yahoo?.ticker?.low24h ?? spotPrice
+  const high24h = Number(Math.max(highBase, spotPrice).toFixed(2))
+  const low24h = Number(Math.min(lowBase, spotPrice).toFixed(2))
+  const open24h = tv?.open24h ?? yahoo?.ticker?.open24h ?? spotPrice
+  const volume24h = tv?.volume24h ?? yahoo?.ticker?.volume24h ?? 0
+
+  const ticker: Ticker = {
+    symbol,
+    price: Number(spotPrice.toFixed(2)),
+    change,
+    changePercent,
+    high24h,
+    low24h,
+    volume24h,
+    open24h: Number(open24h.toFixed(2)),
+  }
+
+  return {
+    klines,
+    ticker,
+    asOf,
+    source: 'oanda-spot' as const,
+    live: true,
+    delayed: false,
+  }
+}
+
+/** Yahoo Finance — fallback delayed feed for forex, indices, commodities and stocks. */
 async function yahooPayload(
   symbol: string,
   timeframe: string,
@@ -384,6 +798,10 @@ async function yahooPayload(
     klines = aggregateCandles(klines, plan.bucketMs)
   } else if (timeframe === '1d' || timeframe === '1w' || timeframe === '1M') {
     klines = mergeSamePeriod(klines, timeframe)
+  } else if (BAR_MS[timeframe]) {
+    // Align intraday candles to exact bar boundaries so Yahoo's trailing
+    // minute-stamped live quote merges into the active bar instead of creating a stub.
+    klines = aggregateCandles(klines, BAR_MS[timeframe])
   }
 
   if (klines.length === 0) {
@@ -454,10 +872,8 @@ async function yahooPayload(
   }
 }
 
-// Small per-instance cache: coalesces bursts (e.g. a watchlist subscribing to
-// dozens of symbols) without relying on Next's 2 MB data cache. Expired entries
-// are kept briefly so a transient upstream failure can still serve the last
-// real value instead of breaking the UI.
+// Small per-instance cache + in-flight coalescing: avoids duplicate upstream
+// requests when multiple UI panels ask for the same symbol concurrently.
 const CANDLE_TTL_MS = 12_000
 const TICKER_TTL_MS = 25_000
 const OANDA_TTL_MS = 3_000
@@ -467,6 +883,7 @@ const memoryCache = new Map<
   string,
   { expires: number; staleUntil: number; payload: any }
 >()
+const inFlight = new Map<string, Promise<any>>()
 
 function pruneCache() {
   if (memoryCache.size < 500) return
@@ -475,6 +892,53 @@ function pruneCache() {
     const entry = memoryCache.get(key)
     if (entry && entry.staleUntil <= now) memoryCache.delete(key)
   }
+}
+
+type MarketPayload = {
+  klines: Candle[]
+  ticker: Ticker
+  asOf: number
+  source: 'binance' | 'oanda' | 'oanda-spot' | 'tradingview' | 'yahoo'
+  live: boolean
+  delayed: boolean
+}
+
+async function resolveMarketPayload(
+  symbol: string,
+  timeframe: string,
+  limit: number,
+  tickerOnly: boolean
+): Promise<MarketPayload> {
+  if (isCryptoSymbol(symbol)) {
+    return cryptoPayload(symbol, timeframe, limit, tickerOnly)
+  }
+  if (isOandaSymbol(symbol) && isOandaConfigured()) {
+    try {
+      return await oandaPayload(symbol, timeframe, limit, tickerOnly)
+    } catch {
+      // Fall through to TradingView / fallback
+    }
+  }
+  if (resolveTradingViewSymbol(symbol)) {
+    try {
+      return await tradingViewPayload(symbol, timeframe, limit, tickerOnly)
+    } catch {
+      if (isSpotGoldSymbol(symbol)) {
+        try {
+          return await spotGoldPayload(symbol, timeframe, limit, tickerOnly)
+        } catch {}
+      }
+      return yahooPayload(symbol, timeframe, limit, tickerOnly)
+    }
+  }
+  if (isSpotGoldSymbol(symbol)) {
+    try {
+      return await spotGoldPayload(symbol, timeframe, limit, tickerOnly)
+    } catch {
+      return yahooPayload(symbol, timeframe, limit, tickerOnly)
+    }
+  }
+  return yahooPayload(symbol, timeframe, limit, tickerOnly)
 }
 
 export async function GET(req: NextRequest, { params }: { params: { symbol: string } }) {
@@ -506,36 +970,42 @@ export async function GET(req: NextRequest, { params }: { params: { symbol: stri
     }
 
     try {
-      const payload: any = isCryptoSymbol(symbol)
-        ? await cryptoPayload(symbol, timeframe, limit, tickerOnly)
-        : isOandaSymbol(symbol) && isOandaConfigured()
-        ? await oandaPayload(symbol, timeframe, limit, tickerOnly).catch(() =>
-            yahooPayload(symbol, timeframe, limit, tickerOnly)
-          )
-        : await yahooPayload(symbol, timeframe, limit, tickerOnly)
+      let pending = inFlight.get(cacheKey)
+      if (!pending) {
+        pending = resolveMarketPayload(symbol, timeframe, limit, tickerOnly).finally(() => {
+          inFlight.delete(cacheKey)
+        })
+        inFlight.set(cacheKey, pending)
+      }
 
-      payload.marketClosed = marketIsClosed(symbol, timeframe, payload.asOf)
+      const payload = await pending
+      const resolvedClosed = marketIsClosed(symbol, timeframe, payload.asOf)
 
       const ttl =
-        payload.source === 'oanda'
+        payload.source === 'oanda' || payload.source === 'oanda-spot'
           ? OANDA_TTL_MS
+          : payload.source === 'tradingview' && !tickerOnly
+          ? 8_000
           : tickerOnly
           ? TICKER_TTL_MS
           : CANDLE_TTL_MS
       memoryCache.set(cacheKey, {
-        expires: now + ttl,
-        staleUntil: now + STALE_TTL_MS,
+        expires: Date.now() + ttl,
+        staleUntil: Date.now() + STALE_TTL_MS,
         payload,
       })
       pruneCache()
 
-      return NextResponse.json(payload, {
-        headers: {
-          // Never let a CDN serve a stale last candle.
-          'Cache-Control': 'no-store',
-          'X-Market-Cache': 'MISS',
-        },
-      })
+      return NextResponse.json(
+        { ...payload, marketClosed: resolvedClosed },
+        {
+          headers: {
+            // Never let a CDN serve a stale last candle.
+            'Cache-Control': 'no-store',
+            'X-Market-Cache': 'MISS',
+          },
+        }
+      )
     } catch (err) {
       if (cached && cached.staleUntil > now) {
         return NextResponse.json(

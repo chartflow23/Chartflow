@@ -13,6 +13,7 @@ import {
   BINANCE_INTERVALS,
   isCryptoSymbol,
   isOandaSymbol,
+  isSpotGoldSymbol,
   UNKNOWN_SOURCE,
   type MarketSourceMeta,
 } from '@/lib/market/config'
@@ -36,7 +37,7 @@ const OANDA_POLL_MS = 4_000
 const WS_FALLBACK_MS = 8_000
 
 function pollIntervalFor(symbol: string): number {
-  return isOandaSymbol(symbol) ? OANDA_POLL_MS : POLL_MS
+  return isOandaSymbol(symbol) || isSpotGoldSymbol(symbol) ? OANDA_POLL_MS : POLL_MS
 }
 
 class BinanceWebSocket {
@@ -334,15 +335,15 @@ async function fetchJson(url: string): Promise<any> {
   return res.json()
 }
 
-export async function fetchKlines(
+export async function fetchMarketBundle(
   symbol: string,
   interval: string,
   limit = 1000,
   onSource?: (meta: MarketSourceMeta) => void
-): Promise<KlineData[]> {
+): Promise<{ klines: KlineData[]; ticker: TickerData | null }> {
   const upper = symbol.toUpperCase()
 
-  // Primary: our own API route (server-side Binance/OANDA/Yahoo handling).
+  // Primary: our own API route (server-side Binance/OANDA/Spot/Yahoo handling).
   try {
     const json = await fetchJson(
       `/api/market/${upper}?interval=${encodeURIComponent(interval)}&limit=${limit}`
@@ -353,10 +354,12 @@ export async function fetchKlines(
       delayed: Boolean(json.delayed),
       closed: Boolean(json.marketClosed),
     })
-    if (Array.isArray(json.klines) && json.klines.length > 0) return json.klines
+    if (Array.isArray(json.klines) && json.klines.length > 0) {
+      return { klines: json.klines, ticker: json.ticker ?? null }
+    }
   } catch {}
 
-  if (!isCryptoSymbol(upper)) return []
+  if (!isCryptoSymbol(upper)) return { klines: [], ticker: null }
 
   // Direct Binance fallback (browser -> Binance).
   const binanceInterval = BINANCE_INTERVALS[interval] ?? '1h'
@@ -366,7 +369,7 @@ export async function fetchKlines(
         `${base}/klines?symbol=${upper}&interval=${binanceInterval}&limit=${limit}`
       )
       if (!Array.isArray(data) || data.length === 0) continue
-      return data.map((d: any[], i: number) => ({
+      const klines = data.map((d: any[], i: number) => ({
         time: Number(d[0]),
         open: parseFloat(d[1]),
         high: parseFloat(d[2]),
@@ -375,10 +378,21 @@ export async function fetchKlines(
         volume: parseFloat(d[5]),
         isClosed: i < data.length - 1,
       }))
+      return { klines, ticker: null }
     } catch {}
   }
 
-  return []
+  return { klines: [], ticker: null }
+}
+
+export async function fetchKlines(
+  symbol: string,
+  interval: string,
+  limit = 1000,
+  onSource?: (meta: MarketSourceMeta) => void
+): Promise<KlineData[]> {
+  const { klines } = await fetchMarketBundle(symbol, interval, limit, onSource)
+  return klines
 }
 
 export async function fetchTicker24h(symbol: string): Promise<TickerData> {

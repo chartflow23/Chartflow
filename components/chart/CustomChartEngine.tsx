@@ -9,7 +9,7 @@ import {
   fibColorFor,
   type ChartDrawing,
 } from '@/store/chartStore'
-import { fetchKlines, fetchTicker24h, binanceWS, GLOBAL_MARKETS, type KlineData } from '@/lib/websocket/binance'
+import { fetchMarketBundle, fetchTicker24h, binanceWS, GLOBAL_MARKETS, type KlineData } from '@/lib/websocket/binance'
 import {
   SMA, EMA, WMA, RSI, MACD, BollingerBands, ATR, Stochastic, VWAP, Ichimoku,
   type OHLCV,
@@ -2019,46 +2019,61 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     ctx.restore()
   }, [symbol, timeframe, chartType, compact, activeIndicators, backtestResult, drawings, draftDrawing, drawingsHidden, selectedDrawingId, editingTextId, countdown, brandName, computePriceRange, getCoordinates])
 
-  // Data fetching
+  const renderRef = useRef(render)
+  renderRef.current = render
+
+  // Data fetching (single bundled call for klines + 24h ticker)
   useEffect(() => {
     let active = true
     setLoading(true)
-    Promise.all([
-      fetchKlines(symbol, timeframe, 1000, setDataSource),
-      fetchTicker24h(symbol).catch(() => null),
-    ]).then(([klines, ticker]) => {
-      if (!active) return
-      klinesRef.current = klines
-      viewRef.current.startIdx = Math.max(0, klines.length - (compact ? 68 : 130))
-      viewRef.current.endIdx = klines.length + 8
-      viewRef.current.autoScale = true
-      setAutoScaleUi(true)
-      if (!compact) {
-        setKlines(klines)
-        const last = klines[klines.length - 1]
-        const prev = klines[klines.length - 2]
-        if (last) { setCurrentPrice(last.close); setOHLC(last.open, last.high, last.low, last.close); setVolume(last.volume) }
-        if (prev) setPrevClose(prev.close)
-        if (ticker)
-          set24hStats(
-            ticker.high24h,
-            ticker.low24h,
-            ticker.volume24h,
-            ticker.change,
-            ticker.changePercent,
-            ticker.open24h
-          )
-      }
-      setLoading(false)
-      render()
-    }).catch(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [symbol, timeframe, compact, setDataSource])
+    fetchMarketBundle(symbol, timeframe, 1000, setDataSource)
+      .then(async ({ klines, ticker: bundledTicker }) => {
+        if (!active) return
+        const ticker =
+          bundledTicker ?? (!compact ? await fetchTicker24h(symbol).catch(() => null) : null)
+        if (!active) return
 
-  // Live WebSocket
+        klinesRef.current = klines
+        viewRef.current.startIdx = Math.max(0, klines.length - (compact ? 68 : 130))
+        viewRef.current.endIdx = klines.length + 8
+        viewRef.current.autoScale = true
+        setAutoScaleUi(true)
+        if (!compact) {
+          setKlines(klines)
+          const last = klines[klines.length - 1]
+          const prev = klines[klines.length - 2]
+          if (last) {
+            setCurrentPrice(ticker?.price || last.close)
+            setOHLC(last.open, last.high, last.low, last.close)
+            setVolume(last.volume)
+          }
+          if (prev) setPrevClose(prev.close)
+          if (ticker) {
+            set24hStats(
+              ticker.high24h,
+              ticker.low24h,
+              ticker.volume24h,
+              ticker.change,
+              ticker.changePercent,
+              ticker.open24h
+            )
+          }
+        }
+        setLoading(false)
+        renderRef.current()
+      })
+      .catch(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [symbol, timeframe, compact, setDataSource, setKlines, setCurrentPrice, setOHLC, setVolume, setPrevClose, set24hStats, setLoading])
+
+  // Live WebSocket / Real-Time Feed
   useEffect(() => {
     if (!compact) setConnected(false)
-    const unsub = binanceWS.subscribeKline(symbol, timeframe, (kline) => {
+    const unsubKline = binanceWS.subscribeKline(symbol, timeframe, (kline) => {
       if (!compact) setConnected(true)
       const list = klinesRef.current
       if (list.length > 0) {
@@ -2086,10 +2101,28 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         setOHLC(kline.open, kline.high, kline.low, kline.close)
         setVolume(kline.volume)
       }
-      render()
+      renderRef.current()
     })
-    return () => { unsub(); if (!compact) setConnected(false) }
-  }, [symbol, timeframe, compact, render, setCurrentPrice, setOHLC, setVolume, setConnected])
+
+    const unsubTicker = compact
+      ? () => {}
+      : binanceWS.subscribeTicker(symbol, (ticker) => {
+          set24hStats(
+            ticker.high24h,
+            ticker.low24h,
+            ticker.volume24h,
+            ticker.change,
+            ticker.changePercent,
+            ticker.open24h
+          )
+        })
+
+    return () => {
+      unsubKline()
+      unsubTicker()
+      if (!compact) setConnected(false)
+    }
+  }, [symbol, timeframe, compact, setCurrentPrice, setOHLC, setVolume, setConnected, set24hStats])
 
   useEffect(() => { render() }, [render])
 
@@ -2870,7 +2903,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
               className="flex flex-col items-center justify-center px-3 py-0.5 rounded border border-[#f23645]/60 bg-white hover:bg-[#fff5f5] transition-colors shadow-sm"
             >
               <span className="text-[11px] font-semibold text-[#f23645] tabular-nums">
-                {(currentPrice ? currentPrice - 0.01 : ohlc.close).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {(currentPrice || ohlc.close).toLocaleString('en-US', { minimumFractionDigits: priceDec, maximumFractionDigits: priceDec })}
               </span>
               <span className="text-[9px] font-bold text-[#f23645] leading-none">SELL</span>
             </button>
@@ -2887,7 +2920,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
               className="flex flex-col items-center justify-center px-3 py-0.5 rounded border border-[#2962ff]/60 bg-white hover:bg-[#f0f6ff] transition-colors shadow-sm"
             >
               <span className="text-[11px] font-semibold text-[#2962ff] tabular-nums">
-                {(currentPrice ? currentPrice + 0.01 : ohlc.close).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                {(currentPrice || ohlc.close).toLocaleString('en-US', { minimumFractionDigits: priceDec, maximumFractionDigits: priceDec })}
               </span>
               <span className="text-[9px] font-bold text-[#2962ff] leading-none">BUY</span>
             </button>

@@ -13,24 +13,24 @@ export default function SymbolIcon({ symbol, size = 20, className = '' }: Symbol
   const [failed, setFailed] = useState(false)
 
   // 1. Commodities / Futures Custom Badges
-  if (sym === 'GOLD' || sym === 'XAU') {
+  if (sym === 'GOLD' || sym === 'XAU' || sym === 'XAUUSD' || sym === 'XAUSD') {
     return (
       <div
         style={{ width: size, height: size }}
         className={`rounded-full bg-gradient-to-tr from-amber-600 via-amber-400 to-yellow-200 border border-amber-300 text-[10px] font-black text-amber-950 flex items-center justify-center shrink-0 shadow-xs ${className}`}
-        title="Gold Spot"
+        title={sym === 'GOLD' ? 'Gold Futures' : 'Gold Spot (XAU/USD)'}
       >
         Au
       </div>
     )
   }
 
-  if (sym === 'SILVER' || sym === 'XAG') {
+  if (sym === 'SILVER' || sym === 'XAG' || sym === 'XAGUSD') {
     return (
       <div
         style={{ width: size, height: size }}
         className={`rounded-full bg-gradient-to-tr from-slate-400 via-gray-200 to-slate-100 border border-slate-300 text-[10px] font-black text-slate-800 flex items-center justify-center shrink-0 shadow-xs ${className}`}
-        title="Silver Spot"
+        title="Silver"
       >
         Ag
       </div>

@@ -57,6 +57,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
+    const onMessage = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return
+      if (event.data?.type !== 'SUPABASE_OAUTH_SUCCESS') return
+      const { access_token, refresh_token } = event.data as {
+        access_token?: string
+        refresh_token?: string
+      }
+      if (!access_token || !refresh_token) return
+
+      const { data, error } = await supabase.auth.setSession({
+        access_token,
+        refresh_token,
+      })
+      if (error) {
+        toast.error(error.message)
+        return
+      }
+      setSession(data.session)
+      setUser(data.session?.user ?? null)
+      setLoginOpen(false)
+      toast.success('Signed in with Google')
+    }
+
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [])
+
+  useEffect(() => {
     if (user) setLoginOpen(false)
   }, [user])
 
@@ -84,6 +112,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const next = `${window.location.pathname}${window.location.search}`
     const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`
+
+    let inIframe = false
+    try {
+      inIframe = window.self !== window.top
+    } catch {
+      inIframe = true
+    }
+
+    if (inIframe) {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true,
+          queryParams: { prompt: 'select_account' },
+        },
+      })
+      if (error) {
+        toast.error(error.message)
+        return
+      }
+      if (data?.url) {
+        const popup = window.open(
+          data.url,
+          'chartflow_google_oauth',
+          'width=520,height=660,menubar=no,toolbar=no'
+        )
+        if (!popup) {
+          toast.error('Please allow pop-ups or open the app in a new tab to sign in with Google.')
+        }
+      }
+      return
+    }
 
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',

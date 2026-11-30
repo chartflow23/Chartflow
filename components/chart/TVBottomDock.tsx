@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Code2,
   Sliders,
@@ -29,6 +29,17 @@ export default function TVBottomDock() {
     savedStrategies,
     dataSource,
   } = useChartStore()
+
+  useEffect(() => {
+    const onOpenTab = (e: Event) => {
+      const detail = (e as CustomEvent<BottomTab>).detail
+      if (detail === 'pine' || detail === 'tester' || detail === 'paper') {
+        setActiveTab(detail)
+      }
+    }
+    window.addEventListener('chartflow:open-bottom-tab', onOpenTab)
+    return () => window.removeEventListener('chartflow:open-bottom-tab', onOpenTab)
+  }, [])
 
   const sourceKnown = dataSource.source !== 'unknown'
   const live = sourceKnown ? dataSource.live : isCryptoSymbol(symbol)
@@ -104,13 +115,13 @@ export default function TVBottomDock() {
           {/* STRATEGY EDITOR */}
           {activeTab === 'pine' && (
             <div className="flex-1 flex flex-col overflow-hidden">
-              <div className="h-10 bg-[#121216] border-b border-white/10 px-4 flex items-center justify-between">
+              <div className="h-10 bg-white border-b border-[#e0e3eb] px-4 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <input
                     type="text"
                     value={strategyName}
                     onChange={(e) => setStrategyName(e.target.value)}
-                    className="bg-white/5 border border-white/10 text-white text-xs font-semibold px-2.5 py-1 rounded-md outline-none w-56 focus:border-[#ff5e3a]"
+                    className="bg-[#f8f9fd] border border-[#e0e3eb] text-[#131722] text-xs font-semibold px-2.5 py-1 rounded-md outline-none w-48 sm:w-56 focus:border-[#2962ff]"
                   />
                   <select
                     onChange={(e) => {
@@ -120,11 +131,11 @@ export default function TVBottomDock() {
                         setCode(found.code)
                       }
                     }}
-                    className="bg-white/5 border border-white/10 text-zinc-400 text-xs px-2.5 py-1 rounded-md outline-none"
+                    className="bg-[#f8f9fd] border border-[#e0e3eb] text-[#5d606b] text-xs px-2.5 py-1 rounded-md outline-none"
                   >
-                    <option value="" className="bg-[#141418]">Load preset...</option>
+                    <option value="">Load preset...</option>
                     {savedStrategies.map((s) => (
-                      <option key={s.id} value={s.id} className="bg-[#141418]">
+                      <option key={s.id} value={s.id}>
                         {s.name}
                       </option>
                     ))}
@@ -133,17 +144,17 @@ export default function TVBottomDock() {
                 <div className="flex items-center gap-2">
                   <button
                     onClick={handleSaveStrategy}
-                    className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-white/5 hover:bg-white/10 text-zinc-200 text-xs font-medium"
+                    className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#f0f3fa] hover:bg-[#e0e3eb] text-[#131722] text-xs font-medium transition-colors"
                   >
                     <Save className="w-3.5 h-3.5" /> Save Strategy
                   </button>
                   <button
                     onClick={handleRunBacktest}
-                    className="flex items-center gap-1.5 px-3.5 py-1 rounded-md bg-gradient-to-r from-[#ff3b5c] to-[#ff7b1c] hover:opacity-95 text-white text-xs font-bold"
+                    className="flex items-center gap-1.5 px-3.5 py-1 rounded-md bg-gradient-to-r from-[#ff3b5c] to-[#ff7b1c] hover:opacity-95 text-white text-xs font-bold shadow-sm"
                   >
                     <Play className="w-3 h-3 fill-current" /> Run Backtest on {symbol}
                   </button>
-                  <button onClick={() => setActiveTab(null)} className="text-zinc-400 hover:text-white ml-1">
+                  <button onClick={() => setActiveTab(null)} className="text-[#787b86] hover:text-[#131722] ml-1 p-1 rounded hover:bg-[#f0f3fa]">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
@@ -151,7 +162,7 @@ export default function TVBottomDock() {
               <textarea
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                className="flex-1 bg-[#09090b] text-zinc-200 p-4 font-mono text-xs outline-none resize-none leading-relaxed"
+                className="flex-1 bg-[#131722] text-zinc-100 p-4 font-mono text-xs outline-none resize-none leading-relaxed"
                 spellCheck={false}
               />
             </div>
@@ -162,56 +173,56 @@ export default function TVBottomDock() {
             <div className="flex-1 flex flex-col overflow-hidden p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <span className="font-bold text-white text-xs">
+                  <span className="font-bold text-[#131722] text-xs">
                     {backtestResult ? backtestResult.strategyName : 'Strategy Tester'} ({symbol})
                   </span>
                   <button
                     onClick={handleRunBacktest}
-                    className="px-3 py-1 rounded-md bg-gradient-to-r from-[#ff3b5c] to-[#ff7b1c] text-white text-[11px] font-bold"
+                    className="px-3 py-1 rounded-md bg-gradient-to-r from-[#ff3b5c] to-[#ff7b1c] text-white text-[11px] font-bold shadow-sm hover:opacity-95"
                   >
                     Re-run on Live Candles
                   </button>
                 </div>
-                <button onClick={() => setActiveTab(null)} className="text-zinc-400 hover:text-white">
+                <button onClick={() => setActiveTab(null)} className="text-[#787b86] hover:text-[#131722] p-1 rounded hover:bg-[#f0f3fa]">
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               {!backtestResult ? (
-                <div className="flex-1 flex items-center justify-center text-zinc-500 text-xs">
-                  Click &quot;Run Backtest&quot; in the Strategy Editor to test across the last 1,000 candles of {symbol}.
+                <div className="flex-1 flex items-center justify-center text-[#5d606b] text-xs bg-white border border-[#e0e3eb] rounded-lg">
+                  Click &quot;Run Backtest&quot; in the Pine Editor to test across historical candles of {symbol}.
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-5 gap-3 font-mono tabular-nums">
-                    <div className="p-2.5 rounded-lg bg-[#121216] border border-white/10">
-                      <div className="text-[10px] text-zinc-500 font-sans">Net Profit</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-white border border-[#e0e3eb] shadow-sm">
+                      <div className="text-[10px] text-[#787b86] font-sans">Net Profit</div>
                       <div className={clsx('text-sm font-bold', backtestResult.netProfitPercent >= 0 ? 'text-[#089981]' : 'text-[#f23645]')}>
                         {backtestResult.netProfitPercent >= 0 ? '+' : ''}
                         {backtestResult.netProfitPercent.toFixed(2)}%
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#121216] border border-white/10">
-                      <div className="text-[10px] text-zinc-500 font-sans">Win Rate</div>
-                      <div className="text-sm font-bold text-white">{backtestResult.winRate.toFixed(1)}%</div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#e0e3eb] shadow-sm">
+                      <div className="text-[10px] text-[#787b86] font-sans">Win Rate</div>
+                      <div className="text-sm font-bold text-[#131722]">{backtestResult.winRate.toFixed(1)}%</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#121216] border border-white/10">
-                      <div className="text-[10px] text-zinc-500 font-sans">Profit Factor</div>
-                      <div className="text-sm font-bold text-white">{backtestResult.profitFactor.toFixed(2)}</div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#e0e3eb] shadow-sm">
+                      <div className="text-[10px] text-[#787b86] font-sans">Profit Factor</div>
+                      <div className="text-sm font-bold text-[#131722]">{backtestResult.profitFactor.toFixed(2)}</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#121216] border border-white/10">
-                      <div className="text-[10px] text-zinc-500 font-sans">Max Drawdown</div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#e0e3eb] shadow-sm">
+                      <div className="text-[10px] text-[#787b86] font-sans">Max Drawdown</div>
                       <div className="text-sm font-bold text-[#f23645]">-{backtestResult.maxDrawdownPercent.toFixed(2)}%</div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#121216] border border-white/10">
-                      <div className="text-[10px] text-zinc-500 font-sans">Closed Trades</div>
-                      <div className="text-sm font-bold text-white">{backtestResult.totalTrades}</div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#e0e3eb] shadow-sm">
+                      <div className="text-[10px] text-[#787b86] font-sans">Closed Trades</div>
+                      <div className="text-sm font-bold text-[#131722]">{backtestResult.totalTrades}</div>
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto border border-white/10 rounded-lg bg-[#121216]">
+                  <div className="flex-1 overflow-y-auto border border-[#e0e3eb] rounded-lg bg-white">
                     <table className="w-full text-left text-[11px] font-mono tabular-nums">
-                      <thead className="bg-white/5 text-zinc-400 font-sans sticky top-0">
+                      <thead className="bg-[#f8f9fd] text-[#5d606b] font-sans sticky top-0 border-b border-[#e0e3eb]">
                         <tr>
                           <th className="px-3 py-2">#</th>
                           <th className="px-3 py-2">Signal</th>
@@ -220,13 +231,13 @@ export default function TVBottomDock() {
                           <th className="px-3 py-2 text-right">PnL %</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-white/5">
+                      <tbody className="divide-y divide-[#f0f3fa]">
                         {backtestResult.trades.map((t) => (
-                          <tr key={t.id} className="hover:bg-white/[0.04]">
-                            <td className="px-3 py-1.5 text-zinc-500">{t.id}</td>
-                            <td className="px-3 py-1.5 font-sans text-zinc-200">{t.reason}</td>
-                            <td className="px-3 py-1.5 text-white">${t.entryPrice.toFixed(2)}</td>
-                            <td className="px-3 py-1.5 text-white">${t.exitPrice.toFixed(2)}</td>
+                          <tr key={t.id} className="hover:bg-[#f8f9fd]">
+                            <td className="px-3 py-1.5 text-[#787b86]">{t.id}</td>
+                            <td className="px-3 py-1.5 font-sans text-[#131722] font-medium">{t.reason}</td>
+                            <td className="px-3 py-1.5 text-[#131722]">${t.entryPrice.toFixed(2)}</td>
+                            <td className="px-3 py-1.5 text-[#131722]">${t.exitPrice.toFixed(2)}</td>
                             <td className={clsx('px-3 py-1.5 text-right font-bold', t.pnlPercent >= 0 ? 'text-[#089981]' : 'text-[#f23645]')}>
                               {t.pnlPercent >= 0 ? '+' : ''}{t.pnlPercent.toFixed(2)}%
                             </td>
@@ -245,30 +256,30 @@ export default function TVBottomDock() {
             <div className="p-4 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-bold text-white">Paper Trading Simulator — {symbol}</div>
-                  <div className="text-[11px] text-zinc-500">$10,000 fixed order size per click</div>
+                  <div className="text-xs font-bold text-[#131722]">Paper Trading Simulator — {symbol}</div>
+                  <div className="text-[11px] text-[#787b86]">$10,000 fixed order size per click</div>
                 </div>
                 <div className="flex items-center gap-4 font-mono tabular-nums">
                   <div className="text-right">
-                    <div className="text-[10px] text-zinc-500 font-sans">Account Equity</div>
-                    <div className="text-sm font-bold text-white">
+                    <div className="text-[10px] text-[#787b86] font-sans">Account Equity</div>
+                    <div className="text-sm font-bold text-[#131722]">
                       ${(paperBalance + unrealizedPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                   </div>
-                  <button onClick={() => setActiveTab(null)} className="text-zinc-400 hover:text-white">
+                  <button onClick={() => setActiveTab(null)} className="text-[#787b86] hover:text-[#131722] p-1 rounded hover:bg-[#f0f3fa]">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
               {paperPosition ? (
-                <div className="p-3.5 rounded-xl bg-[#121216] border border-white/10 flex items-center justify-between font-mono tabular-nums">
+                <div className="p-3.5 rounded-xl bg-white border border-[#e0e3eb] shadow-sm flex items-center justify-between font-mono tabular-nums">
                   <div>
                     <span className={clsx('font-bold mr-2', paperPosition.side === 'LONG' ? 'text-[#089981]' : 'text-[#f23645]')}>
                       {paperPosition.side}
                     </span>
-                    <span className="text-white">{paperPosition.qty.toFixed(4)} {symbol.replace('USDT', '')}</span>
-                    <span className="text-zinc-500 ml-2">@ ${paperPosition.entry.toFixed(2)}</span>
+                    <span className="text-[#131722] font-semibold">{paperPosition.qty.toFixed(4)} {symbol.replace('USDT', '')}</span>
+                    <span className="text-[#787b86] ml-2">@ ${paperPosition.entry.toFixed(2)}</span>
                   </div>
                   <div className="flex items-center gap-4">
                     <span className={clsx('font-bold', unrealizedPnl >= 0 ? 'text-[#089981]' : 'text-[#f23645]')}>
@@ -276,7 +287,7 @@ export default function TVBottomDock() {
                     </span>
                     <button
                       onClick={() => handlePaperOrder(paperPosition.side)}
-                      className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-sans text-xs font-bold"
+                      className="px-3.5 py-1.5 rounded-lg bg-[#131722] hover:bg-[#2a2e39] text-white font-sans text-xs font-bold transition-colors"
                     >
                       Close Position
                     </button>
@@ -286,13 +297,15 @@ export default function TVBottomDock() {
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     onClick={() => handlePaperOrder('LONG')}
-                    className="py-3 rounded-xl bg-[#089981] hover:bg-[#067a67] text-white font-bold text-xs uppercase transition-colors"
+                    disabled={!currentPrice}
+                    className="py-3 rounded-xl bg-[#089981] hover:bg-[#067a67] disabled:opacity-50 text-white font-bold text-xs uppercase transition-colors shadow-sm"
                   >
                     Buy / Long Market @ ${currentPrice ? currentPrice.toFixed(2) : '—'}
                   </button>
                   <button
                     onClick={() => handlePaperOrder('SHORT')}
-                    className="py-3 rounded-xl bg-[#f23645] hover:bg-[#cc2431] text-white font-bold text-xs uppercase transition-colors"
+                    disabled={!currentPrice}
+                    className="py-3 rounded-xl bg-[#f23645] hover:bg-[#cc2431] disabled:opacity-50 text-white font-bold text-xs uppercase transition-colors shadow-sm"
                   >
                     Sell / Short Market @ ${currentPrice ? currentPrice.toFixed(2) : '—'}
                   </button>

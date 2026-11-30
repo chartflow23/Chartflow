@@ -79,8 +79,13 @@ export default function ChartPage() {
         setTimeframe(TF_KEYS[e.key])
       }
     }
+    const onOpenSearch = () => setShowSearch(true)
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('chartflow:open-search', onOpenSearch)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('chartflow:open-search', onOpenSearch)
+    }
   }, [setActiveTool, setTimeframe, undoDrawing, redoDrawing, removeDrawing, selectedDrawingId, setSelectedDrawingId, symbol])
 
   return (

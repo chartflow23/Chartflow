@@ -66,9 +66,11 @@ export function WMA(values: number[], period: number): (number | null)[] {
   return result
 }
 
-// ---- RSI ----
+// ---- RSI (Wilder's Smoothing / RMA) ----
 export function RSI(closes: number[], period = 14): (number | null)[] {
   const result: (number | null)[] = []
+  if (closes.length === 0) return result
+
   const gains: number[] = []
   const losses: number[] = []
 
@@ -79,23 +81,22 @@ export function RSI(closes: number[], period = 14): (number | null)[] {
   }
 
   result.push(null)
+  let avgGain = 0
+  let avgLoss = 0
 
   for (let i = 0; i < gains.length; i++) {
     if (i < period - 1) {
       result.push(null)
     } else if (i === period - 1) {
-      const avgGain = gains.slice(0, period).reduce((a, b) => a + b, 0) / period
-      const avgLoss = losses.slice(0, period).reduce((a, b) => a + b, 0) / period
+      avgGain = gains.slice(0, period).reduce((a, b) => a + b, 0) / period
+      avgLoss = losses.slice(0, period).reduce((a, b) => a + b, 0) / period
       const rs = avgLoss === 0 ? 100 : avgGain / avgLoss
-      result.push(100 - 100 / (1 + rs))
+      result.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + rs))
     } else {
-      const prevResult = result[result.length - 1] as number
-      const prevAvgGain = (((100 - prevResult) / 100) * (prevResult / 100)) > 0
-        ? gains.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0) / period
-        : gains.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0) / period
-      const prevAvgLoss = losses.slice(i - period + 1, i + 1).reduce((a, b) => a + b, 0) / period
-      const rs = prevAvgLoss === 0 ? 100 : prevAvgGain / prevAvgLoss
-      result.push(100 - 100 / (1 + rs))
+      avgGain = (avgGain * (period - 1) + gains[i]) / period
+      avgLoss = (avgLoss * (period - 1) + losses[i]) / period
+      const rs = avgLoss === 0 ? 100 : avgGain / avgLoss
+      result.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + rs))
     }
   }
   return result
@@ -228,15 +229,22 @@ export function Stochastic(
   return result
 }
 
-// ---- Volume Weighted Average Price ----
+// ---- Volume Weighted Average Price (Session-Reset UTC Daily) ----
 export function VWAP(candles: OHLCV[]): number[] {
   let cumulativePV = 0
   let cumulativeV = 0
+  let currentDay = -1
   return candles.map((c) => {
+    const dayBucket = Math.floor(c.time / 86400000)
+    if (dayBucket !== currentDay) {
+      currentDay = dayBucket
+      cumulativePV = 0
+      cumulativeV = 0
+    }
     const typicalPrice = (c.high + c.low + c.close) / 3
     cumulativePV += typicalPrice * c.volume
     cumulativeV += c.volume
-    return cumulativeV === 0 ? 0 : cumulativePV / cumulativeV
+    return cumulativeV === 0 ? typicalPrice : cumulativePV / cumulativeV
   })
 }
 

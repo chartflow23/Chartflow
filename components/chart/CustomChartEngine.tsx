@@ -11,12 +11,12 @@ import {
 } from '@/store/chartStore'
 import { fetchKlines, fetchTicker24h, binanceWS, GLOBAL_MARKETS, type KlineData } from '@/lib/websocket/binance'
 import {
-  SMA, EMA, WMA, RSI, BollingerBands, VWAP,
+  SMA, EMA, WMA, RSI, MACD, BollingerBands, ATR, Stochastic, VWAP, Ichimoku,
   type OHLCV,
 } from '@/lib/indicators/calculator'
 import SymbolIcon from '@/components/chart/SymbolIcon'
 import { useAuth } from '@/components/auth/auth-context'
-import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles, Settings2, Plus, Spline } from 'lucide-react'
+import { Trash2, Copy, X, ZoomIn, ZoomOut, RotateCcw, Sparkles, Settings2, Plus, Spline, Type } from 'lucide-react'
 import toast from 'react-hot-toast'
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -200,6 +200,9 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
   const [fibPanelOpen, setFibPanelOpen] = useState(false)
   const [fibTab, setFibTab] = useState<'levels' | 'style'>('levels')
   const [fibNewLevel, setFibNewLevel] = useState('')
+  const [editingTextId, setEditingTextId] = useState<string | null>(null)
+  const inlineTextInputRef = useRef<HTMLInputElement | null>(null)
+  const toolbarLabelInputRef = useRef<HTMLInputElement | null>(null)
 
   const {
     chartType,
@@ -234,7 +237,11 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     changePercent,
     ohlc,
     volume,
+    brandLogo,
+    brandName,
   } = useChartStore()
+
+  const brandImgRef = useRef<HTMLImageElement | null>(null)
 
   const { user, requireAuth } = useAuth()
 
@@ -326,7 +333,19 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     setFibPanelOpen(false)
     setFibNewLevel('')
     setFibTab('levels')
-  }, [selectedDrawingId])
+    if (editingTextId && editingTextId !== selectedDrawingId) {
+      setEditingTextId(null)
+    }
+  }, [selectedDrawingId, editingTextId])
+
+  useEffect(() => {
+    if (!editingTextId) return
+    const t = setTimeout(() => {
+      inlineTextInputRef.current?.focus()
+      inlineTextInputRef.current?.select()
+    }, 10)
+    return () => clearTimeout(t)
+  }, [editingTextId])
 
   // Switching tools or symbols must discard any half-placed multi-click anchor.
   useEffect(() => {
@@ -439,10 +458,18 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     if (w === 0 || h === 0) return null
 
     const data = chartType === 'heikin_ashi' ? toHeikinAshi(klinesRef.current) : klinesRef.current
-    const hasRSI = !compact && activeIndicators.some((i) => i.visible && i.type === 'RSI')
-    const rsiPaneH = hasRSI ? Math.min(110, h * 0.24) : 0
+    const subIndicators = !compact
+      ? activeIndicators.filter(
+          (i) => i.visible && (i.type === 'RSI' || i.type === 'MACD' || i.type === 'STOCH' || i.type === 'ATR')
+        )
+      : []
+    const subPaneH =
+      subIndicators.length > 0
+        ? Math.min(96, Math.max(62, (h * 0.36) / subIndicators.length))
+        : 0
+    const totalSubH = subPaneH * subIndicators.length
     const plotW = w - PRICE_AXIS_W
-    const mainPlotH = h - TIME_AXIS_H - rsiPaneH
+    const mainPlotH = h - TIME_AXIS_H - totalSubH
 
     const { startIdx, endIdx, priceMin, priceMax, isLog } = viewRef.current
     const priceSpan = Math.max(1e-8, priceMax - priceMin)
@@ -488,7 +515,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     }
 
     return {
-      w, h, plotW, mainPlotH, rsiPaneH, hasRSI, barStep,
+      w, h, plotW, mainPlotH, subPaneH, subIndicators, barStep,
       idxToX, xToIdx, priceToY, yToPrice, timeToIdx, data,
     }
   }, [compact, activeIndicators, chartType])
@@ -502,7 +529,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
 
     const coords = getCoordinates()
     if (!coords) return
-    const { w, h, plotW, mainPlotH, rsiPaneH, hasRSI, barStep, idxToX, xToIdx, priceToY, yToPrice, timeToIdx, data } = coords
+    const { w, h, plotW, mainPlotH, subPaneH, subIndicators, barStep, idxToX, xToIdx, priceToY, yToPrice, timeToIdx, data } = coords
 
     // Light mode palette only
     const CHART_BG = '#ffffff'
@@ -538,11 +565,70 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     // Institutional Prestige Watermark
     if (!compact) {
       ctx.save()
-      ctx.fillStyle = WATERMARK
-      ctx.font = '800 54px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Inter, sans-serif'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, plotW / 2, mainPlotH / 2)
+      ctx.beginPath()
+      ctx.rect(0, 0, plotW, mainPlotH)
+      ctx.clip()
+
+      const brandImg = brandImgRef.current
+      if (brandImg && brandImg.naturalWidth > 0) {
+        const maxW = 190
+        const maxH = 104
+        const scale = Math.min(maxW / brandImg.naturalWidth, maxH / brandImg.naturalHeight, 1.5)
+        const dw = Math.round(brandImg.naturalWidth * scale)
+        const dh = Math.round(brandImg.naturalHeight * scale)
+        const pad = 12
+        const boxW = dw + pad * 2
+        const boxH = dh + pad * 2
+        const label = brandName.trim()
+
+        const centerX = plotW / 2
+        const centerY = mainPlotH / 2 - (label ? 24 : 12)
+        const boxX = centerX - boxW / 2
+        const boxY = centerY - boxH / 2
+
+        // Soft frosted architectural frame (handles both square and wide logos with zero cropping)
+        ctx.save()
+        ctx.globalAlpha = 0.24
+        ctx.fillStyle = '#f4f6fb'
+        ctx.strokeStyle = 'rgba(19, 23, 34, 0.28)'
+        ctx.lineWidth = 1.25
+        ctx.beginPath()
+        ctx.roundRect(boxX, boxY, boxW, boxH, 20)
+        ctx.fill()
+        ctx.stroke()
+
+        // Crisp rounded clip for logo image
+        ctx.beginPath()
+        ctx.roundRect(boxX + pad, boxY + pad, dw, dh, 12)
+        ctx.clip()
+        ctx.globalAlpha = 0.23
+        ctx.drawImage(brandImg, boxX + pad, boxY + pad, dw, dh)
+        ctx.restore()
+
+        let nextY = boxY + boxH + 18
+        if (label) {
+          ctx.globalAlpha = 0.26
+          ctx.fillStyle = '#131722'
+          ctx.font = '800 22px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Inter, sans-serif'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(label, centerX, nextY)
+          nextY += 24
+        }
+
+        ctx.globalAlpha = 0.14
+        ctx.fillStyle = '#131722'
+        ctx.font = '700 13px -apple-system, BlinkMacSystemFont, Inter, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, centerX, nextY)
+      } else {
+        ctx.fillStyle = WATERMARK
+        ctx.font = '800 54px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Inter, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, plotW / 2, mainPlotH / 2)
+      }
       ctx.restore()
     }
 
@@ -750,7 +836,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     const closes = data.map((k) => k.close)
     const ohlcv: OHLCV[] = data
     activeIndicators.forEach((ind) => {
-      if (!ind.visible || ind.type === 'RSI') return
+      if (!ind.visible || ind.type === 'RSI' || ind.type === 'MACD' || ind.type === 'STOCH' || ind.type === 'ATR') return
 
       const drawLine = (vals: (number | null)[], color: string, dashed = false) => {
         ctx.strokeStyle = color
@@ -779,6 +865,31 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         drawLine(bb.map((b) => b.upper), ind.color)
         drawLine(bb.map((b) => b.middle), ind.color, true)
         drawLine(bb.map((b) => b.lower), ind.color)
+      } else if (ind.type === 'ICHIMOKU') {
+        const ichi = Ichimoku(ohlcv, ind.params.t || 9, ind.params.k || 26, ind.params.s || 52)
+        // Cloud fill between Senkou A and Senkou B
+        for (let i = Math.max(sIdx2, 1); i <= eIdx2; i++) {
+          const prev = ichi[i - 1]
+          const curr = ichi[i]
+          if (
+            prev?.senkouA == null || prev?.senkouB == null ||
+            curr?.senkouA == null || curr?.senkouB == null
+          ) continue
+          const x0 = idxToX(i - 1)
+          const x1 = idxToX(i)
+          ctx.fillStyle = curr.senkouA >= curr.senkouB ? 'rgba(8, 153, 129, 0.12)' : 'rgba(242, 54, 69, 0.12)'
+          ctx.beginPath()
+          ctx.moveTo(x0, priceToY(prev.senkouA))
+          ctx.lineTo(x1, priceToY(curr.senkouA))
+          ctx.lineTo(x1, priceToY(curr.senkouB))
+          ctx.lineTo(x0, priceToY(prev.senkouB))
+          ctx.closePath()
+          ctx.fill()
+        }
+        drawLine(ichi.map((x) => x.tenkan), '#2962ff')
+        drawLine(ichi.map((x) => x.kijun), '#f23645')
+        drawLine(ichi.map((x) => x.senkouA), '#089981', true)
+        drawLine(ichi.map((x) => x.senkouB), '#ff7b1c', true)
       }
     })
 
@@ -813,6 +924,39 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         ? [...symbolDrawings, { ...draftDrawing, id: 'draft' }]
         : symbolDrawings
 
+      const drawDrawingLabel = (rawText: string, anchorX: number, anchorY: number, color: string) => {
+        const text = rawText.trim()
+        if (!text) return
+        ctx.save()
+        ctx.font = '600 11px Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+        const tw = ctx.measureText(text).width + 16
+        const th = 20
+        const bx = Math.max(4, Math.min(plotW - tw - 4, anchorX - tw / 2))
+        const by = Math.max(4, Math.min(mainPlotH - th - 4, anchorY))
+
+        ctx.shadowColor = 'rgba(19, 23, 34, 0.12)'
+        ctx.shadowBlur = 6
+        ctx.shadowOffsetY = 2
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)'
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.25
+        if (typeof (ctx as any).roundRect === 'function') {
+          ctx.beginPath()
+          ;(ctx as any).roundRect(bx, by, tw, th, 6)
+          ctx.fill()
+          ctx.stroke()
+        } else {
+          ctx.fillRect(bx, by, tw, th)
+          ctx.strokeRect(bx, by, tw, th)
+        }
+        ctx.shadowColor = 'transparent'
+        ctx.fillStyle = '#131722'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(text, bx + tw / 2, by + th / 2 + 0.5)
+        ctx.restore()
+      }
+
       for (const d of allDrawings) {
         const isSelected = d.id === selectedDrawingId
         const x1 = idxToX(timeToIdx(d.p1.time))
@@ -833,11 +977,17 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
             ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
             ctx.beginPath(); ctx.arc(plotW - 14, y1, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
           }
+          if (d.text) drawDrawingLabel(d.text, plotW * 0.5, y1 - 24, drawColor)
           continue
         }
 
         if (d.tool === 'vertical_line') {
           ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, mainPlotH); ctx.stroke()
+          if (isSelected) {
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
+            ctx.beginPath(); ctx.arc(x1, mainPlotH / 2, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+          }
+          if (d.text) drawDrawingLabel(d.text, x1, 14, drawColor)
           continue
         }
 
@@ -846,6 +996,11 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           ctx.moveTo(0, y1); ctx.lineTo(plotW, y1)
           ctx.moveTo(x1, 0); ctx.lineTo(x1, mainPlotH)
           ctx.stroke()
+          if (isSelected) {
+            ctx.fillStyle = '#ffffff'; ctx.strokeStyle = drawColor; ctx.lineWidth = 2
+            ctx.beginPath(); ctx.arc(x1, y1, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+          }
+          if (d.text) drawDrawingLabel(d.text, x1 + 40, y1 - 24, drawColor)
           continue
         }
 
@@ -935,15 +1090,59 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           ctx.beginPath(); ctx.moveTo(midX, y1); ctx.lineTo(x2, y2); ctx.lineTo(x1, y2); ctx.closePath()
           ctx.fillStyle = hexToRgba(drawColor, 0.15); ctx.fill(); ctx.stroke()
         } else if (d.tool === 'text' || d.tool === 'callout') {
-          if (!isSelected) {
-            const txt = d.text || 'Note'
-            ctx.font = '12px Inter, sans-serif'
-            const tw = ctx.measureText(txt).width + 14
+          if (editingTextId !== d.id) {
+            const txt = (d.text && d.text.trim()) ? d.text : 'Note'
+            ctx.save()
+            ctx.font = '600 12px Inter, -apple-system, BlinkMacSystemFont, sans-serif'
+            const tw = Math.max(44, ctx.measureText(txt).width + 18)
+            const th = 26
+            const boxX = d.tool === 'callout' ? x1 + 12 : x1
+            const boxY = d.tool === 'callout' ? y1 - 36 : y1 - th
+
+            if (d.tool === 'callout') {
+              ctx.strokeStyle = drawColor
+              ctx.lineWidth = 1.6
+              ctx.beginPath()
+              ctx.moveTo(x1, y1)
+              ctx.lineTo(boxX + 6, boxY + th)
+              ctx.stroke()
+              ctx.fillStyle = drawColor
+              ctx.beginPath()
+              ctx.arc(x1, y1, 3.5, 0, Math.PI * 2)
+              ctx.fill()
+            }
+
+            ctx.shadowColor = 'rgba(19, 23, 34, 0.14)'
+            ctx.shadowBlur = 8
+            ctx.shadowOffsetY = 2
             ctx.fillStyle = '#ffffff'
-            ctx.fillRect(x1, y1 - 22, tw, 22)
-            ctx.strokeStyle = drawColor; ctx.strokeRect(x1, y1 - 22, tw, 22)
+            ctx.strokeStyle = isSelected ? '#2962ff' : drawColor
+            ctx.lineWidth = isSelected ? 2 : 1.4
+            if (typeof (ctx as any).roundRect === 'function') {
+              ctx.beginPath()
+              ;(ctx as any).roundRect(boxX, boxY, tw, th, 7)
+              ctx.fill()
+              ctx.stroke()
+            } else {
+              ctx.fillRect(boxX, boxY, tw, th)
+              ctx.strokeRect(boxX, boxY, tw, th)
+            }
+            ctx.shadowColor = 'transparent'
             ctx.fillStyle = '#131722'
-            ctx.fillText(txt, x1 + 7, y1 - 7)
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(txt, boxX + tw / 2, boxY + th / 2 + 0.5)
+
+            if (isSelected) {
+              ctx.fillStyle = '#ffffff'
+              ctx.strokeStyle = '#2962ff'
+              ctx.lineWidth = 2
+              ctx.beginPath()
+              ctx.arc(x1, y1, 4, 0, Math.PI * 2)
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.restore()
           }
         } else if (d.tool === 'arrow') {
           ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke()
@@ -1412,6 +1611,30 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
           ctx.fillText('▼', rx - 14, yStop + 0.5)
           ctx.textBaseline = 'alphabetic'
         }
+
+        // Custom Name / Label on any drawing (Trendline, Channel, Rectangle, Fib, Position, etc.)
+        if (d.text && d.text.trim() && d.tool !== 'text' && d.tool !== 'callout') {
+          let lx = (x1 + x2) / 2
+          let ly = Math.min(y1, y2) - 24
+          if (d.tool === 'trend_line' || d.tool === 'ray' || d.tool === 'extended_line' || d.tool === 'info_line' || d.tool === 'arrow') {
+            lx = Math.max(40, Math.min(plotW - 40, (x1 + x2) / 2))
+            ly = (y1 + y2) / 2 - 26
+          } else if (d.tool === 'long_position' || d.tool === 'short_position') {
+            const isLong = d.tool === 'long_position'
+            const entryP = d.p1.price
+            const targetP = d.targetPrice ?? (isLong ? (d.p2.price > entryP ? d.p2.price : entryP * 1.025) : (d.p2.price < entryP ? d.p2.price : entryP * 0.975))
+            const stopP = d.stopPrice ?? (isLong ? entryP - Math.abs(targetP - entryP) / 2 : entryP + Math.abs(entryP - targetP) / 2)
+            lx = Math.min(x1, x2) + 75
+            ly = Math.min(priceToY(entryP), priceToY(targetP), priceToY(stopP)) - 24
+          } else if (d.tool === 'rectangle' || d.tool === 'ellipse' || d.tool === 'triangle' || d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range' || d.tool === 'gann_box' || d.tool === 'gann_square' || d.tool === 'gann_square_fixed') {
+            lx = (x1 + x2) / 2
+            ly = Math.min(y1, y2) - 24
+          } else if (d.tool === 'fibonacci_retracement' || d.tool === 'fibonacci_extension') {
+            lx = Math.min(x1, x2) + 60
+            ly = Math.min(y1, y2) - 24
+          }
+          drawDrawingLabel(d.text, lx, ly, drawColor)
+        }
       }
     }
 
@@ -1525,45 +1748,200 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
       ctx.fillText(fmtVol(lastK.volume), w - 8, volY + 3.5)
     }
 
-    // 9. RSI Sub-Pane
-    if (hasRSI) {
-      const rsiTop = mainPlotH
+    // 9. Multi-Sub-Panes (RSI, MACD, Stochastic, ATR)
+    subIndicators.forEach((subInd, paneIdx) => {
+      const paneTop = mainPlotH + paneIdx * subPaneH
+      const panePadTop = 16
+      const paneInnerH = Math.max(24, subPaneH - panePadTop - 6)
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, paneTop, w, subPaneH)
+      ctx.clip()
+
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, paneTop, plotW, subPaneH)
+
       ctx.strokeStyle = '#e0e3eb'
       ctx.lineWidth = 1
-      ctx.beginPath(); ctx.moveTo(0, rsiTop); ctx.lineTo(w, rsiTop); ctx.stroke()
+      ctx.beginPath(); ctx.moveTo(0, paneTop + 0.5); ctx.lineTo(w, paneTop + 0.5); ctx.stroke()
 
-      const rsiInd = activeIndicators.find((i) => i.visible && i.type === 'RSI')!
-      const rsiVals = RSI(closes, rsiInd.params.period || 14)
-      const y70 = rsiTop + rsiPaneH * 0.3
-      const y30 = rsiTop + rsiPaneH * 0.7
+      if (subInd.type === 'RSI') {
+        const period = subInd.params.period || 14
+        const rsiVals = RSI(closes, period)
+        const y70 = paneTop + panePadTop + paneInnerH * 0.3
+        const y30 = paneTop + panePadTop + paneInnerH * 0.7
 
-      ctx.fillStyle = 'rgba(137, 87, 229, 0.06)'
-      ctx.fillRect(0, y70, plotW, y30 - y70)
+        ctx.fillStyle = 'rgba(137, 87, 229, 0.06)'
+        ctx.fillRect(0, y70, plotW, y30 - y70)
 
-      ctx.strokeStyle = 'rgba(120, 123, 134, 0.3)'
-      ctx.setLineDash([3, 3])
-      ctx.beginPath(); ctx.moveTo(0, y70); ctx.lineTo(plotW, y70); ctx.moveTo(0, y30); ctx.lineTo(plotW, y30); ctx.stroke()
-      ctx.setLineDash([])
+        ctx.strokeStyle = 'rgba(120, 123, 134, 0.3)'
+        ctx.setLineDash([3, 3])
+        ctx.beginPath(); ctx.moveTo(0, y70); ctx.lineTo(plotW, y70); ctx.moveTo(0, y30); ctx.lineTo(plotW, y30); ctx.stroke()
+        ctx.setLineDash([])
 
-      ctx.strokeStyle = rsiInd.color || '#8957e5'
-      ctx.lineWidth = 1.5
-      ctx.beginPath()
-      let started = false
-      for (let i = sIdx2; i <= eIdx2; i++) {
-        const rv = rsiVals[i]
-        if (rv === null) continue
-        const x = idxToX(i)
-        const y = rsiTop + rsiPaneH - (rv / 100) * rsiPaneH
-        if (!started) { ctx.moveTo(x, y); started = true }
-        else ctx.lineTo(x, y)
+        ctx.strokeStyle = subInd.color || '#8957e5'
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        let started = false
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const rv = rsiVals[i]
+          if (rv === null) continue
+          const x = idxToX(i)
+          const y = paneTop + panePadTop + paneInnerH - (rv / 100) * paneInnerH
+          if (!started) { ctx.moveTo(x, y); started = true }
+          else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+
+        const lastRsi = rsiVals[eIdx2]
+        ctx.fillStyle = '#787b86'
+        ctx.font = '10px Inter, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(`RSI(${period})${lastRsi !== null && lastRsi !== undefined ? `  ${lastRsi.toFixed(1)}` : ''}`, 8, paneTop + 12)
+
+        ctx.fillStyle = '#787b86'
+        ctx.textAlign = 'left'
+        ctx.fillText('70', plotW + 6, y70 + 3)
+        ctx.fillText('30', plotW + 6, y30 + 3)
+      } else if (subInd.type === 'STOCH') {
+        const kP = subInd.params.k || 14
+        const dP = subInd.params.d || 3
+        const stoch = Stochastic(ohlcv, kP, dP)
+        const y80 = paneTop + panePadTop + paneInnerH * 0.2
+        const y20 = paneTop + panePadTop + paneInnerH * 0.8
+
+        ctx.fillStyle = 'rgba(41, 98, 255, 0.05)'
+        ctx.fillRect(0, y80, plotW, y20 - y80)
+        ctx.strokeStyle = 'rgba(120, 123, 134, 0.3)'
+        ctx.setLineDash([3, 3])
+        ctx.beginPath(); ctx.moveTo(0, y80); ctx.lineTo(plotW, y80); ctx.moveTo(0, y20); ctx.lineTo(plotW, y20); ctx.stroke()
+        ctx.setLineDash([])
+
+        const drawOsc = (getter: (s: { k: number | null; d: number | null }) => number | null, color: string) => {
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.4
+          ctx.beginPath()
+          let started = false
+          for (let i = sIdx2; i <= eIdx2; i++) {
+            const v = getter(stoch[i])
+            if (v === null) continue
+            const x = idxToX(i)
+            const y = paneTop + panePadTop + paneInnerH - (v / 100) * paneInnerH
+            if (!started) { ctx.moveTo(x, y); started = true }
+            else ctx.lineTo(x, y)
+          }
+          ctx.stroke()
+        }
+        drawOsc((s) => s.k, subInd.color || '#2962ff')
+        drawOsc((s) => s.d, '#ff6d00')
+
+        const lastS = stoch[eIdx2]
+        ctx.fillStyle = '#787b86'
+        ctx.font = '10px Inter, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(
+          `Stoch(${kP},${dP})${lastS?.k != null ? `  K:${lastS.k.toFixed(1)}` : ''}${lastS?.d != null ? ` D:${lastS.d.toFixed(1)}` : ''}`,
+          8,
+          paneTop + 12
+        )
+        ctx.fillText('80', plotW + 6, y80 + 3)
+        ctx.fillText('20', plotW + 6, y20 + 3)
+      } else if (subInd.type === 'MACD') {
+        const fast = subInd.params.fast || 12
+        const slow = subInd.params.slow || 26
+        const sig = subInd.params.sig || 9
+        const macdVals = MACD(closes, fast, slow, sig)
+
+        let maxAbs = 1e-8
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const m = macdVals[i]
+          if (!m) continue
+          if (m.macd !== null) maxAbs = Math.max(maxAbs, Math.abs(m.macd))
+          if (m.signal !== null) maxAbs = Math.max(maxAbs, Math.abs(m.signal))
+          if (m.histogram !== null) maxAbs = Math.max(maxAbs, Math.abs(m.histogram))
+        }
+        const midY = paneTop + panePadTop + paneInnerH / 2
+        const toMacdY = (v: number) => midY - (v / maxAbs) * (paneInnerH * 0.45)
+
+        ctx.strokeStyle = 'rgba(120, 123, 134, 0.35)'
+        ctx.setLineDash([3, 3])
+        ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(plotW, midY); ctx.stroke()
+        ctx.setLineDash([])
+
+        const barW = Math.max(1.5, barStep * 0.55)
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const hVal = macdVals[i]?.histogram
+          if (hVal === null || hVal === undefined) continue
+          const x = idxToX(i)
+          const y = toMacdY(hVal)
+          ctx.fillStyle = hVal >= 0 ? 'rgba(8, 153, 129, 0.5)' : 'rgba(242, 54, 69, 0.5)'
+          ctx.fillRect(x - barW / 2, Math.min(midY, y), barW, Math.max(1, Math.abs(y - midY)))
+        }
+
+        const drawMacdLine = (getter: (m: { macd: number | null; signal: number | null }) => number | null, color: string) => {
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.4
+          ctx.beginPath()
+          let started = false
+          for (let i = sIdx2; i <= eIdx2; i++) {
+            const v = getter(macdVals[i])
+            if (v === null) continue
+            const x = idxToX(i)
+            const y = toMacdY(v)
+            if (!started) { ctx.moveTo(x, y); started = true }
+            else ctx.lineTo(x, y)
+          }
+          ctx.stroke()
+        }
+        drawMacdLine((m) => m.macd, subInd.color || '#2962ff')
+        drawMacdLine((m) => m.signal, '#ff6d00')
+
+        const lastM = macdVals[eIdx2]
+        ctx.fillStyle = '#787b86'
+        ctx.font = '10px Inter, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(
+          `MACD(${fast},${slow},${sig})${lastM?.macd != null ? `  ${lastM.macd.toFixed(2)}` : ''}`,
+          8,
+          paneTop + 12
+        )
+      } else if (subInd.type === 'ATR') {
+        const period = subInd.params.period || 14
+        const atrVals = ATR(ohlcv, period)
+        let minV = Infinity
+        let maxV = -Infinity
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const v = atrVals[i]
+          if (v === null) continue
+          if (v < minV) minV = v
+          if (v > maxV) maxV = v
+        }
+        const span = Math.max(1e-8, maxV - minV)
+
+        ctx.strokeStyle = subInd.color || '#f0883e'
+        ctx.lineWidth = 1.5
+        ctx.beginPath()
+        let started = false
+        for (let i = sIdx2; i <= eIdx2; i++) {
+          const v = atrVals[i]
+          if (v === null || !Number.isFinite(minV)) continue
+          const x = idxToX(i)
+          const y = paneTop + panePadTop + paneInnerH - ((v - minV) / span) * (paneInnerH * 0.85) - paneInnerH * 0.05
+          if (!started) { ctx.moveTo(x, y); started = true }
+          else ctx.lineTo(x, y)
+        }
+        ctx.stroke()
+
+        const lastA = atrVals[eIdx2]
+        ctx.fillStyle = '#787b86'
+        ctx.font = '10px Inter, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(`ATR(${period})${lastA != null ? `  ${lastA.toFixed(2)}` : ''}`, 8, paneTop + 12)
       }
-      ctx.stroke()
 
-      ctx.fillStyle = '#787b86'
-      ctx.font = '10px Inter, sans-serif'
-      ctx.textAlign = 'left'
-      ctx.fillText(`RSI(${rsiInd.params.period || 14})`, 8, rsiTop + 14)
-    }
+      ctx.restore()
+    })
 
     // 10. Crisp Axis Borders (#e0e3eb)
     ctx.strokeStyle = '#e0e3eb'
@@ -1639,7 +2017,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     }
 
     ctx.restore()
-  }, [symbol, timeframe, chartType, compact, activeIndicators, backtestResult, drawings, draftDrawing, drawingsHidden, selectedDrawingId, countdown, computePriceRange, getCoordinates])
+  }, [symbol, timeframe, chartType, compact, activeIndicators, backtestResult, drawings, draftDrawing, drawingsHidden, selectedDrawingId, editingTextId, countdown, brandName, computePriceRange, getCoordinates])
 
   // Data fetching
   useEffect(() => {
@@ -1723,6 +2101,127 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     return () => obs.disconnect()
   }, [render])
 
+  useEffect(() => {
+    if (!brandLogo) {
+      brandImgRef.current = null
+      render()
+      return
+    }
+    let cancelled = false
+    const img = new window.Image()
+    img.onload = () => {
+      if (cancelled) return
+      brandImgRef.current = img
+      render()
+    }
+    img.onerror = () => {
+      if (cancelled) return
+      brandImgRef.current = null
+      render()
+    }
+    img.src = brandLogo
+    return () => {
+      cancelled = true
+    }
+  }, [brandLogo, render])
+
+  useEffect(() => {
+    if (compact) return
+    const onSnapshot = () => {
+      const srcCanvas = canvasRef.current
+      if (!srcCanvas) return
+      const dpr = window.devicePixelRatio || 1
+      const out = document.createElement('canvas')
+      out.width = srcCanvas.width
+      out.height = srcCanvas.height
+      const ctx = out.getContext('2d')
+      if (!ctx) return
+
+      ctx.drawImage(srcCanvas, 0, 0)
+      ctx.save()
+      ctx.scale(dpr, dpr)
+      const logicalW = srcCanvas.width / dpr
+      const logicalH = srcCanvas.height / dpr
+
+      // Top-left symbol label
+      ctx.fillStyle = '#131722'
+      ctx.font = '700 13px Inter, -apple-system, sans-serif'
+      ctx.fillText(`${symbol} · ${timeframe.toUpperCase()}`, 14, 24)
+
+      // Bottom-left: Large User Channel Logo Card (above) + ChartFlow Pro Logo (always visible)
+      const brandImg = brandImgRef.current
+      if (brandImg && brandImg.naturalWidth > 0) {
+        const padX = 16
+        const padY = 10
+        const maxH = 72
+        const maxW = 200
+        const scale = Math.min(maxW / brandImg.naturalWidth, maxH / brandImg.naturalHeight, 1)
+        const imgW = brandImg.naturalWidth * scale
+        const imgH = brandImg.naturalHeight * scale
+        const label = brandName.trim()
+        ctx.font = '800 16px Inter, -apple-system, sans-serif'
+        const textW = label ? ctx.measureText(label).width + 20 : 0
+        const cardW = padX * 2 + imgW + textW
+        const cardH = Math.max(76, imgH + padY * 2)
+        const x = 20
+        const y = logicalH - cardH - 68
+
+        ctx.fillStyle = 'rgba(255,255,255,0.94)'
+        ctx.strokeStyle = '#e0e3eb'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(x, y, cardW, cardH, 16)
+        ctx.fill()
+        ctx.stroke()
+
+        ctx.drawImage(brandImg, x + padX, y + (cardH - imgH) / 2, imgW, imgH)
+
+        if (label) {
+          const divX = x + padX + imgW + 12
+          ctx.strokeStyle = '#e0e3eb'
+          ctx.beginPath()
+          ctx.moveTo(divX, y + 14)
+          ctx.lineTo(divX, y + cardH - 14)
+          ctx.stroke()
+
+          ctx.fillStyle = '#131722'
+          ctx.font = '800 16px Inter, -apple-system, sans-serif'
+          ctx.fillText(label, divX + 12, y + cardH / 2 + 5)
+        }
+      }
+
+      // Always draw ChartFlow Pro logo at bottom-left
+      ctx.fillStyle = '#131722'
+      ctx.font = '900 24px "Trebuchet MS", Inter, sans-serif'
+      ctx.fillText('ChartFlow', 20, logicalH - 34)
+      const wText = ctx.measureText('ChartFlow').width
+      ctx.fillStyle = '#ff3b5c'
+      ctx.font = 'italic 900 26px Georgia, serif'
+      ctx.fillText('Pro', 25 + wText, logicalH - 34)
+      ctx.restore()
+
+      out.toBlob(async (blob) => {
+        if (!blob) return
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${symbol}_${timeframe}_chart.png`
+        a.click()
+        URL.revokeObjectURL(url)
+        try {
+          if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+            toast.success('Chart image saved & copied!')
+            return
+          }
+        } catch {}
+        toast.success('Chart image saved!')
+      }, 'image/png')
+    }
+    window.addEventListener('chartflow:snapshot', onSnapshot)
+    return () => window.removeEventListener('chartflow:snapshot', onSnapshot)
+  }, [compact, symbol, timeframe, brandName])
+
   // Hit-testing
   const findDrawingHit = useCallback((x: number, y: number) => {
     const coords = getCoordinates()
@@ -1739,7 +2238,13 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
 
       if (d.tool !== 'long_position' && d.tool !== 'short_position') {
         if (Math.hypot(x - x1, y - y1) <= 12) return { drawing: d, part: 'p1' as const }
-        if (d.tool !== 'horizontal_line' && Math.hypot(x - x2, y - y2) <= 12) return { drawing: d, part: 'p2' as const }
+        const singlePointTool =
+          d.tool === 'horizontal_line' ||
+          d.tool === 'vertical_line' ||
+          d.tool === 'cross_line' ||
+          d.tool === 'text' ||
+          d.tool === 'callout'
+        if (!singlePointTool && Math.hypot(x - x2, y - y2) <= 12) return { drawing: d, part: 'p2' as const }
         if (d.p3 && Math.hypot(x - idxToX(timeToIdx(d.p3.time)), y - priceToY(d.p3.price)) <= 12) {
           return { drawing: d, part: 'p3' as const }
         }
@@ -1749,6 +2254,15 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         if (Math.abs(y - y1) <= 8) return { drawing: d, part: 'body' as const }
       } else if (d.tool === 'vertical_line') {
         if (Math.abs(x - x1) <= 8) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'cross_line') {
+        if (Math.abs(y - y1) <= 8 || Math.abs(x - x1) <= 8) return { drawing: d, part: 'body' as const }
+      } else if (d.tool === 'text' || d.tool === 'callout') {
+        const boxX = d.tool === 'callout' ? x1 + 12 : x1
+        const boxY = d.tool === 'callout' ? y1 - 36 : y1 - 26
+        const estW = Math.max(52, ((d.text || 'Note').length * 7.5) + 22)
+        if (x >= boxX - 8 && x <= boxX + estW + 8 && y >= boxY - 6 && y <= y1 + 8) {
+          return { drawing: d, part: 'body' as const }
+        }
       } else if (d.tool === 'trend_line' || d.tool === 'ray' || d.tool === 'extended_line' || d.tool === 'info_line' || d.tool === 'arrow') {
         if (distToSegment(x, y, x1, y1, x2, y2) <= 10) return { drawing: d, part: 'body' as const }
       } else if (d.tool === 'long_position' || d.tool === 'short_position') {
@@ -1763,7 +2277,6 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
 
         const lx = Math.min(x1, x2)
         const rx = Math.max(x1, x2, lx + 150)
-        const midX = lx + (rx - lx) / 2
 
         // Small circular handle at Target (right side)
         if (Math.hypot(x - (rx - 14), y - yTarget) <= 14) {
@@ -1788,7 +2301,7 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         if (x >= lx - 6 && x <= rx + 6 && y >= minY - 6 && y <= maxY + 6) {
           return { drawing: d, part: 'body' as const }
         }
-      } else if (d.tool === 'rectangle' || d.tool === 'parallel_channel' || d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range') {
+      } else if (d.tool === 'rectangle' || d.tool === 'triangle' || d.tool === 'parallel_channel' || d.tool === 'measure' || d.tool === 'price_range' || d.tool === 'date_range') {
         const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
         const minY = Math.min(y1, y2), maxY = Math.max(y1, y2)
         if (x >= minX - 6 && x <= maxX + 6 && y >= minY - 6 && y <= maxY + 6) return { drawing: d, part: 'body' as const }
@@ -1920,16 +2433,31 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     }
 
     if (isDrawingMode) {
-      if (activeTool === 'horizontal_line') {
+      if (activeTool === 'horizontal_line' || activeTool === 'vertical_line' || activeTool === 'cross_line') {
         const id = addDrawing({
           symbol,
-          tool: 'horizontal_line',
+          tool: activeTool,
           p1: { time: pt.time, price: pt.price },
           p2: { time: pt.time, price: pt.price },
           color: activeDrawingColor,
           lineWidth: activeLineWidth,
         })
         setSelectedDrawingId(id)
+        setActiveTool('crosshair')
+        return
+      }
+      if (activeTool === 'text' || activeTool === 'callout') {
+        const id = addDrawing({
+          symbol,
+          tool: activeTool,
+          p1: { time: pt.time, price: pt.price },
+          p2: { time: pt.time, price: pt.price },
+          color: activeDrawingColor,
+          lineWidth: activeLineWidth,
+          text: '',
+        })
+        setSelectedDrawingId(id)
+        setEditingTextId(id)
         setActiveTool('crosshair')
         return
       }
@@ -2237,10 +2765,18 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
     const pt = getChartPoint(e.clientX, e.clientY)
     if (pt) {
       const hit = findDrawingHit(pt.x, pt.y)
-      if (hit && (hit.drawing.tool === 'fibonacci_retracement' || hit.drawing.tool === 'fibonacci_extension')) {
+      if (hit) {
         setSelectedDrawingId(hit.drawing.id)
-        setFibTab('levels')
-        setFibPanelOpen(true)
+        if (hit.drawing.tool === 'text' || hit.drawing.tool === 'callout') {
+          setEditingTextId(hit.drawing.id)
+          return
+        }
+        if (hit.drawing.tool === 'fibonacci_retracement' || hit.drawing.tool === 'fibonacci_extension') {
+          setFibTab('levels')
+          setFibPanelOpen(true)
+          return
+        }
+        setTimeout(() => toolbarLabelInputRef.current?.focus(), 10)
         return
       }
     }
@@ -2381,25 +2917,119 @@ export default function CustomChartEngine({ symbol, timeframe, compact = false }
         </div>
       )}
 
-      {/* ── Bottom-Left Logo: Enlarged & Raised slightly ── */}
+      {/* ── Bottom-Left: Enlarged User Channel Logo + Always-Visible ChartFlow Pro Logo ── */}
       {!compact && (
-        <div className="absolute bottom-14 left-5 z-10 select-none pointer-events-none flex items-baseline drop-shadow-sm opacity-90 transition-all">
-          <span className="text-[24px] sm:text-[27px] font-black tracking-tight text-[#131722] font-['Trebuchet_MS',-apple-system,BlinkMacSystemFont,sans-serif]">
-            ChartFlow
-          </span>
-          <span className="ml-1.5 text-[26px] sm:text-[29px] font-black italic tracking-wider text-[#ff3b5c] font-serif">
-            Pro
-          </span>
+        <div className="absolute bottom-14 left-5 z-10 select-none pointer-events-none flex flex-col items-start gap-2.5 transition-all">
+          {brandLogo && (
+            <div className="flex items-center gap-3.5 px-4 py-2.5 rounded-2xl bg-white/92 backdrop-blur-md border border-[#e0e3eb] shadow-[0_10px_30px_rgba(19,23,34,0.12)]">
+              <img
+                src={brandLogo}
+                alt={brandName || 'Channel logo'}
+                className="h-16 sm:h-20 max-w-[220px] w-auto object-contain rounded-xl"
+              />
+              {brandName.trim() && (
+                <span className="text-[16px] sm:text-[18px] font-extrabold tracking-tight text-[#131722] border-l border-[#e0e3eb] pl-3.5 pr-1">
+                  {brandName.trim()}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-baseline drop-shadow-sm opacity-90">
+            <span className="text-[24px] sm:text-[27px] font-black tracking-tight text-[#131722] font-['Trebuchet_MS',-apple-system,BlinkMacSystemFont,sans-serif]">
+              ChartFlow
+            </span>
+            <span className="ml-1.5 text-[26px] sm:text-[29px] font-black italic tracking-wider text-[#ff3b5c] font-serif">
+              Pro
+            </span>
+          </div>
         </div>
       )}
+
+      {/* ── Inline Floating Text Editor for Text / Callout Tools ── */}
+      {(() => {
+        if (!editingTextId) return null
+        const target = drawings.find((d) => d.id === editingTextId && d.symbol === symbol)
+        const coords = getCoordinates()
+        if (!target || !coords) return null
+        const rawX = coords.idxToX(coords.timeToIdx(target.p1.time)) + (target.tool === 'callout' ? 12 : 0)
+        const rawY = coords.priceToY(target.p1.price) - (target.tool === 'callout' ? 38 : 30)
+        const left = Math.max(8, Math.min(coords.plotW - 240, rawX))
+        const top = Math.max(8, Math.min(coords.mainPlotH - 40, rawY))
+        return (
+          <div
+            style={{ left, top }}
+            className="absolute z-40 flex items-center gap-1.5 bg-white border-2 border-[#2962ff] rounded-lg shadow-xl px-2 py-1"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <input
+              ref={inlineTextInputRef}
+              type="text"
+              dir="auto"
+              value={target.text || ''}
+              onChange={(e) => updateDrawing(target.id, { text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === 'Escape') {
+                  e.preventDefault()
+                  if (!target.text?.trim()) updateDrawing(target.id, { text: 'Note' })
+                  setEditingTextId(null)
+                }
+              }}
+              onBlur={() => {
+                if (!target.text?.trim()) updateDrawing(target.id, { text: 'Note' })
+                setEditingTextId(null)
+              }}
+              placeholder="اكتب ملاحظتك هنا..."
+              className="w-48 sm:w-56 text-xs font-semibold text-[#131722] bg-transparent outline-none px-1 py-0.5"
+            />
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                if (!target.text?.trim()) updateDrawing(target.id, { text: 'Note' })
+                setEditingTextId(null)
+              }}
+              className="px-2 py-0.5 rounded bg-[#2962ff] text-white text-[11px] font-bold"
+            >
+              OK
+            </button>
+          </div>
+        )
+      })()}
 
       {/* ── Floating Selected Drawing Toolbar (White TradingView Style) ── */}
       {selectedDrawing && (
         <>
-        <div className="absolute top-3 right-24 z-30 flex items-center bg-white border border-[#e0e3eb] rounded-lg shadow-lg px-2.5 py-1.5 gap-2">
+        <div className="absolute top-3 right-24 z-30 flex flex-wrap items-center bg-white border border-[#e0e3eb] rounded-lg shadow-lg px-2.5 py-1.5 gap-2 max-w-[calc(100%-7rem)]">
           <span className="text-[11px] font-medium text-[#787b86] capitalize border-r border-[#e0e3eb] pr-2">
             {selectedDrawing.tool.replace(/_/g, ' ')}
           </span>
+          <label className="flex items-center gap-1.5 bg-[#f8f9fd] border border-[#e0e3eb] focus-within:border-[#2962ff] rounded-md px-2 py-0.5">
+            <Type className="w-3.5 h-3.5 text-[#5d606b] shrink-0" />
+            <input
+              ref={toolbarLabelInputRef}
+              type="text"
+              dir="auto"
+              value={selectedDrawing.text || ''}
+              onChange={(e) => updateDrawing(selectedDrawing.id, { text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+              }}
+              placeholder="اكتب اسماً أو ملاحظة..."
+              maxLength={48}
+              className="w-32 sm:w-40 text-[11px] font-semibold text-[#131722] placeholder:text-[#9598a1] bg-transparent outline-none"
+            />
+            {selectedDrawing.text && (
+              <button
+                type="button"
+                onClick={() => updateDrawing(selectedDrawing.id, { text: '' })}
+                title="Clear label"
+                className="text-[#9598a1] hover:text-[#131722]"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </label>
           {(selectedDrawing.tool === 'fibonacci_retracement' || selectedDrawing.tool === 'fibonacci_extension') && (
             <button
               onClick={() => { setFibTab('levels'); setFibPanelOpen(!fibPanelOpen) }}

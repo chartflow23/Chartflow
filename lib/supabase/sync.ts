@@ -1,5 +1,5 @@
 import { supabase } from './client'
-import type { ActiveIndicator, ChartDrawing, ChartType, Timeframe } from '@/store/chartStore'
+import type { ActiveIndicator, ChartDrawing, ChartType, PriceAlert, Timeframe } from '@/store/chartStore'
 import type { WatchlistGroup } from '@/store/watchlistStore'
 
 export type ChartLayoutPayload = {
@@ -60,12 +60,18 @@ export async function saveChartLayout(
   return true
 }
 
+export type WorkspacePreferences = {
+  brandLogo?: string | null
+  brandName?: string
+  priceAlerts?: PriceAlert[]
+}
+
 export async function loadWorkspace(
   userId: string
-): Promise<{ watchlist: WatchlistGroup[] } | null> {
+): Promise<{ watchlist: WatchlistGroup[]; preferences: WorkspacePreferences } | null> {
   const { data, error } = await supabase
     .from('user_workspaces')
-    .select('watchlist')
+    .select('watchlist, preferences')
     .eq('user_id', userId)
     .maybeSingle()
 
@@ -75,8 +81,12 @@ export async function loadWorkspace(
   }
 
   if (!data) return null
-  const watchlist = (data as { watchlist?: WatchlistGroup[] }).watchlist
-  return { watchlist: Array.isArray(watchlist) ? watchlist : [] }
+  const row = data as { watchlist?: WatchlistGroup[]; preferences?: WorkspacePreferences }
+  return {
+    watchlist: Array.isArray(row.watchlist) ? row.watchlist : [],
+    preferences:
+      row.preferences && typeof row.preferences === 'object' ? row.preferences : {},
+  }
 }
 
 export async function saveWorkspace(userId: string, groups: WatchlistGroup[]): Promise<boolean> {
@@ -90,6 +100,26 @@ export async function saveWorkspace(userId: string, groups: WatchlistGroup[]): P
 
   if (error) {
     console.warn('[chartflow] saveWorkspace failed:', error.message)
+    return false
+  }
+
+  return true
+}
+
+export async function saveWorkspacePreferences(
+  userId: string,
+  preferences: WorkspacePreferences
+): Promise<boolean> {
+  const { error } = await supabase.from('user_workspaces').upsert(
+    {
+      user_id: userId,
+      preferences,
+    },
+    { onConflict: 'user_id' }
+  )
+
+  if (error) {
+    console.warn('[chartflow] saveWorkspacePreferences failed:', error.message)
     return false
   }
 

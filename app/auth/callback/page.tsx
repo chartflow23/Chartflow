@@ -20,6 +20,12 @@ function CallbackContent() {
       return
     }
 
+    const queryError = searchParams.get('error_description') || searchParams.get('error')
+    if (queryError) {
+      setError(queryError)
+      return
+    }
+
     const hash = window.location.hash
     if (hash.includes('error=')) {
       const params = new URLSearchParams(hash.replace(/^#/, ''))
@@ -37,6 +43,18 @@ function CallbackContent() {
       if (cancelled) return
 
       if (data.session) {
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(
+            {
+              type: 'SUPABASE_OAUTH_SUCCESS',
+              access_token: data.session.access_token,
+              refresh_token: data.session.refresh_token,
+            },
+            window.location.origin
+          )
+          window.close()
+          return
+        }
         router.replace(next)
         return
       }

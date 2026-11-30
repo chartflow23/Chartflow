@@ -220,6 +220,8 @@ export default function HomePortal() {
             <Link href="/chart/BTCUSDT" className="hover:text-slate-950 transition-colors">BTC/USDT</Link>
             <Link href="/chart/ETHUSDT" className="hover:text-slate-950 transition-colors">ETH/USDT</Link>
             <Link href="/chart/SOLUSDT" className="hover:text-slate-950 transition-colors">SOL/USDT</Link>
+            <Link href="/privacy" className="hover:text-slate-950 transition-colors">Privacy</Link>
+            <Link href="/terms" className="hover:text-slate-950 transition-colors">Terms</Link>
           </div>
         </div>
       </footer>

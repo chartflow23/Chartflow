@@ -114,6 +114,16 @@ export type SavedStrategy = {
   }
 }
 
+export type PriceAlert = {
+  id: string
+  symbol: string
+  condition: 'above' | 'below'
+  price: number
+  note?: string
+  triggered: boolean
+  createdAt: string
+}
+
 type ChartState = {
   symbol: string
   exchange: string
@@ -150,6 +160,9 @@ type ChartState = {
   selectedDrawingId: string | null
   backtestResult: BacktestResult | null
   savedStrategies: SavedStrategy[]
+  priceAlerts: PriceAlert[]
+  brandLogo: string | null
+  brandName: string
 
   setSymbol: (symbol: string) => void
   setTimeframe: (tf: Timeframe) => void
@@ -182,6 +195,7 @@ type ChartState = {
   removeIndicator: (id: string) => void
   toggleIndicator: (id: string) => void
   updateIndicatorParams: (id: string, params: Record<string, number>) => void
+  updateIndicatorColor: (id: string, color: string) => void
 
   addDrawing: (drawing: Omit<ChartDrawing, 'id'>) => string
   updateDrawing: (id: string, updates: Partial<ChartDrawing>) => void
@@ -195,6 +209,13 @@ type ChartState = {
   setBacktestResult: (result: BacktestResult | null) => void
   saveStrategy: (strategy: Omit<SavedStrategy, 'id' | 'updatedAt'>) => void
   deleteStrategy: (id: string) => void
+
+  setBrandLogo: (logo: string | null) => void
+  setBrandName: (name: string) => void
+  setBrandPreferences: (prefs: { brandLogo: string | null; brandName: string; priceAlerts?: PriceAlert[] }) => void
+  addPriceAlert: (alert: Omit<PriceAlert, 'id' | 'triggered' | 'createdAt'>) => void
+  removePriceAlert: (id: string) => void
+  markAlertTriggered: (id: string) => void
 
   applyCloudLayout: (
     symbol: string,
@@ -288,6 +309,9 @@ export const useChartStore = create<ChartState>()(
         selectedDrawingId: null,
         backtestResult: null,
         savedStrategies: DEFAULT_STRATEGIES,
+        priceAlerts: [],
+        brandLogo: null,
+        brandName: '',
 
         setSymbol: (symbol) =>
           set({ symbol, dayOpen: 0, change: 0, changePercent: 0, dataSource: UNKNOWN_SOURCE }),
@@ -358,6 +382,13 @@ export const useChartStore = create<ChartState>()(
           set((state) => ({
             activeIndicators: state.activeIndicators.map((i) =>
               i.id === id ? { ...i, params: { ...i.params, ...params } } : i
+            ),
+          })),
+
+        updateIndicatorColor: (id, color) =>
+          set((state) => ({
+            activeIndicators: state.activeIndicators.map((i) =>
+              i.id === id ? { ...i, color } : i
             ),
           })),
 
@@ -461,6 +492,40 @@ export const useChartStore = create<ChartState>()(
             savedStrategies: state.savedStrategies.filter((s) => s.id !== id),
           })),
 
+        setBrandLogo: (brandLogo) => set({ brandLogo }),
+        setBrandName: (brandName) => set({ brandName }),
+        setBrandPreferences: ({ brandLogo, brandName, priceAlerts }) =>
+          set((state) => ({
+            brandLogo,
+            brandName,
+            ...(Array.isArray(priceAlerts) ? { priceAlerts } : {}),
+          })),
+
+        addPriceAlert: (alert) =>
+          set((state) => ({
+            priceAlerts: [
+              {
+                ...alert,
+                id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                triggered: false,
+                createdAt: new Date().toISOString(),
+              },
+              ...state.priceAlerts,
+            ],
+          })),
+
+        removePriceAlert: (id) =>
+          set((state) => ({
+            priceAlerts: state.priceAlerts.filter((a) => a.id !== id),
+          })),
+
+        markAlertTriggered: (id) =>
+          set((state) => ({
+            priceAlerts: state.priceAlerts.map((a) =>
+              a.id === id ? { ...a, triggered: true } : a
+            ),
+          })),
+
         applyCloudLayout: (symbol, layout) =>
           set((state) => ({
             drawings: [
@@ -483,6 +548,9 @@ export const useChartStore = create<ChartState>()(
             activeIndicators: DEFAULT_INDICATORS,
             backtestResult: null,
             savedStrategies: DEFAULT_STRATEGIES,
+            priceAlerts: [],
+            brandLogo: null,
+            brandName: '',
           }),
       }),
       {

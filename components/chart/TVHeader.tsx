@@ -190,11 +190,9 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
 
         {/* Alert */}
         <button
-          onClick={() => {
-            if (!requireAuth('Sign in to create price alerts on your account.')) return
-            toast.success(`Price alert created for ${symbol}`)
-          }}
+          onClick={() => window.dispatchEvent(new CustomEvent('chartflow:open-right-tab', { detail: 'alerts' }))}
           className="hidden md:flex items-center gap-1.5 px-2.5 h-7 rounded text-[#131722] hover:bg-[#f0f3fa] transition-colors"
+          title="Price Alerts"
         >
           <Bell className="w-4 h-4" />
           <span className="font-medium text-[13px]">Alert</span>
@@ -279,14 +277,14 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
         <button
           onClick={onOpenIndicators}
           className="w-7 h-7 rounded hidden sm:flex items-center justify-center text-[#5d606b] hover:text-[#131722] hover:bg-[#f0f3fa]"
-          title="Chart Settings"
+          title="Indicators & Settings"
         >
           <Settings className="w-4 h-4" />
         </button>
         <button
-          onClick={() => toast.success('Snapshot copied!')}
+          onClick={() => window.dispatchEvent(new CustomEvent('chartflow:snapshot'))}
           className="w-7 h-7 rounded hidden sm:flex items-center justify-center text-[#5d606b] hover:text-[#131722] hover:bg-[#f0f3fa]"
-          title="Take a snapshot"
+          title="Download / copy chart snapshot"
         >
           <Camera className="w-4 h-4" />
         </button>
@@ -302,8 +300,9 @@ export default function TVHeader({ onOpenSearch, onOpenIndicators, onOpenAI }: H
         </button>
 
         <button
-          onClick={() => toast.success('Paper Trading Panel Ready')}
+          onClick={() => window.dispatchEvent(new CustomEvent('chartflow:open-bottom-tab', { detail: 'paper' }))}
           className="hidden md:flex items-center px-3 h-7 rounded-full border border-[#e0e3eb] hover:bg-[#f0f3fa] text-[#131722] font-semibold text-xs ml-1"
+          title="Open Paper Trading Simulator"
         >
           Trade
         </button>
